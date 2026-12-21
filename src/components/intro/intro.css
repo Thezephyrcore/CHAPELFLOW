@@ -1,0 +1,169 @@
+.cf-intro {
+  position: fixed;
+  z-index: 10000;
+  inset: 0;
+  overflow: hidden;
+  background: #fff;
+  color: #25202b;
+  isolation: isolate;
+  font-family: "DM Sans", system-ui, sans-serif;
+}
+body.cf-intro-active {
+  overflow: hidden;
+}
+.cf-intro__brand-scene,
+.cf-intro__chapel-scene {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  visibility: hidden;
+  opacity: 0;
+  overflow: hidden;
+  background: #fff;
+}
+/* A single flat diagonal accent keeps the movement tied to the brand. */
+.cf-intro__edge {
+  position: absolute;
+  left: -48px;
+  bottom: -85px;
+  width: 110px;
+  height: clamp(250px, 44vh, 480px);
+  background: #4c266a;
+  transform: rotate(36deg);
+}
+.cf-intro__brand-lockup,
+.cf-intro__chapel-lockup {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  width: min(100%, 600px);
+  padding: 64px 24px;
+  text-align: center;
+}
+.cf-intro__eyebrow,
+.cf-intro__chapel-kicker {
+  margin: 0 0 28px;
+  color: #66606b;
+  font-size: clamp(10px, 1.1vw, 12px);
+  line-height: 1.5;
+  font-weight: 500;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+.cf-intro__mark {
+  width: clamp(100px, 12vw, 150px);
+  overflow: visible;
+}
+.cf-intro__wordmark {
+  margin: 18px 0 0;
+  font-size: clamp(42px, 5.5vw, 68px);
+  line-height: 1.1;
+  font-weight: 500;
+  letter-spacing: -0.055em;
+  white-space: nowrap;
+}
+.cf-intro__wordmark strong {
+  color: #4c266a;
+  font-weight: 700;
+}
+.cf-intro__tagline {
+  margin: 16px 0 0;
+  color: #66606b;
+  font-size: clamp(12px, 1.4vw, 15px);
+  line-height: 1.5;
+  letter-spacing: 0.025em;
+}
+.cf-intro__rule {
+  width: 48px;
+  height: 3px;
+  margin-top: 28px;
+  background: #4c266a;
+  transform-origin: left;
+}
+.cf-intro__chapel-emblem {
+  display: grid;
+  place-items: center;
+  width: min(72vw, 320px);
+}
+.cf-intro__chapel-logo {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 35vh;
+  object-fit: contain;
+}
+.cf-intro__chapel-copy {
+  margin: 24px 0 0;
+  font-size: clamp(24px, 3vw, 38px);
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+}
+.cf-intro__chapel-copy span {
+  color: #4c266a;
+}
+.cf-intro__wipe {
+  position: absolute;
+  z-index: 2;
+  inset: 0 -20%;
+  background: #4c266a;
+  transform: skewX(-12deg);
+  visibility: hidden;
+  pointer-events: none;
+}
+.cf-intro__skip {
+  position: absolute;
+  z-index: 3;
+  top: max(20px, env(safe-area-inset-top));
+  right: max(22px, env(safe-area-inset-right));
+  padding: 10px 14px;
+  border: 1px solid #dedbe1;
+  border-radius: 0;
+  background: #fff;
+  color: #4c266a;
+  font:
+    600 12px/1.2 "DM Sans",
+    system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+.cf-intro__skip:hover {
+  background: #f3f1f5;
+}
+.cf-intro__skip:focus-visible {
+  outline: 3px solid #4c266a;
+  outline-offset: 4px;
+}
+@media (max-width: 600px) {
+  .cf-intro__edge {
+    left: -65px;
+    width: 90px;
+    height: 240px;
+  }
+  .cf-intro__eyebrow,
+  .cf-intro__chapel-kicker {
+    max-width: 280px;
+    letter-spacing: 0.09em;
+  }
+}
+@media (max-height: 500px) {
+  .cf-intro__brand-lockup,
+  .cf-intro__chapel-lockup {
+    padding: 20px;
+  }
+  .cf-intro__mark {
+    width: 75px;
+  }
+  .cf-intro__eyebrow,
+  .cf-intro__chapel-kicker {
+    margin-bottom: 12px;
+  }
+  .cf-intro__wordmark {
+    font-size: 36px;
+    margin-top: 8px;
+  }
+  .cf-intro__rule {
+    margin-top: 12px;
+  }
+}
