@@ -53,6 +53,11 @@ jobs:
       REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
+      - name: Hydrate backend LFS branding assets
+        working-directory: ${{ github.workspace }}
+        run: |
+          git lfs install --local
+          git lfs pull --include='chapelflow-backend/common/assets/**' --exclude=''
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -75,4 +80,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Hydrate backend LFS branding assets
+        working-directory: ${{ github.workspace }}
+        run: |
+          git lfs install --local
+          git lfs pull --include='chapelflow-backend/common/assets/**' --exclude=''
       - run: docker build -t chapelflow-backend:ci ./chapelflow-backend
