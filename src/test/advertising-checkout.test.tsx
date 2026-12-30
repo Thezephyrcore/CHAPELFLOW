@@ -29,6 +29,23 @@ describe("advertiser payment dashboard", () => {
     expect(await screen.findByRole("link", { name: "Continue to payment" })).toHaveAttribute("href", "/app/advertise#my-advertisements");
   });
 
+  it("shows the reconciled payment without opening a second checkout", async () => {
+    let paid = false;
+    mocks.get.mockImplementation(async (path: string) => path === "/ads/plans/"
+      ? { plans: [], checkout_available: true, consent_text: "" }
+      : [{ id: "campaign-1", brand_name: "Campus Studio", image_url: "https://example.test/ad.jpg",
+        status: paid ? "ACTIVE" : "APPROVED", program_name: "Campus Brand", applicant_community: "STUDENT",
+        ad_category: "Fashion", monthly_price_ngn: 3500, impressions: 0, clicks: 0, payment_history: [] }]);
+    mocks.post.mockImplementation(async () => { paid = true; return { payment_reconciled: true }; });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter><AdvertisePage /></MemoryRouter></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Continue to Paystack" }));
+    expect(await screen.findByText("Your previous payment has been confirmed. Your campaign status has been updated.")).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Cancel renewal" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Continue to Paystack" })).not.toBeInTheDocument();
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a failed checkout request next to the clicked Paystack button", async () => {
     mocks.get.mockImplementation(async (path: string) => path === "/ads/plans/"
       ? { plans: [], checkout_available: true, consent_text: "" }

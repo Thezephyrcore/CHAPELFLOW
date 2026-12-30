@@ -200,13 +200,16 @@ def activate_payment(campaign, data):
     subscription = data.get('subscription') or {}
     if not isinstance(subscription, dict):
         subscription = {}
-    code = data.get('subscription_code') or subscription.get('subscription_code') or campaign.subscription_code
+    code = data.get('subscription_code') or subscription.get('subscription_code')
     amount = data.get('amount')
     if not reference or data.get('currency') != 'NGN' or data.get('status') != 'success':
         raise PaymentProviderError('Payment details did not match the advertising plan.')
     with transaction.atomic():
         campaign = Campaign.objects.select_for_update(of=('self',)).select_related('program', 'owner').get(pk=campaign.pk)
-        if AdPayment.objects.filter(reference=reference).exists():
+        existing_payment = AdPayment.objects.filter(reference=reference).first()
+        if existing_payment:
+            if existing_payment.campaign_id != campaign.pk or existing_payment.amount_kobo != amount:
+                raise PaymentProviderError('Payment does not belong to this campaign.')
             return campaign
         if campaign.status not in {Campaign.Status.APPROVED, Campaign.Status.ACTIVE, Campaign.Status.PAUSED}:
             raise PaymentProviderError('This advertisement is not approved for payment.')
@@ -221,8 +224,12 @@ def activate_payment(campaign, data):
             if isinstance(transaction_metadata, dict) else None
         )
         metadata_matches_campaign = str(metadata_campaign_id or '') == str(campaign.pk)
-        if campaign.reference != reference and not metadata_matches_campaign and campaign.subscription_code != code:
+        subscription_matches_campaign = bool(
+            code and campaign.subscription_code and campaign.subscription_code == code
+        )
+        if campaign.reference != reference and not metadata_matches_campaign and not subscription_matches_campaign:
             raise PaymentProviderError('Payment does not belong to this campaign.')
+        code = code or campaign.subscription_code
         paid_at = parse_datetime(str(data.get('paid_at') or '')) or timezone.now()
         if timezone.is_naive(paid_at):
             paid_at = timezone.make_aware(paid_at)
@@ -343,6 +350,8 @@ def process_ad_webhook(request, *, allow_unmatched=False):
     elif event == 'charge.success':
         # Verify independently; never trust an event body to grant advertising time.
         verified = ads_paystack_request(f"/transaction/verify/{quote(str(data.get('reference')), safe='')}")
+        if verified.get('reference') != data.get('reference'):
+            raise PaymentProviderError('The verified payment reference did not match the webhook.')
         activate_payment(campaign, verified)
     elif event == 'invoice.payment_failed':
         campaign.status = Campaign.Status.PAUSED

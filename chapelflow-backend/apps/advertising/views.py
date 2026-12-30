@@ -1,5 +1,6 @@
 import uuid
 import json
+from datetime import timedelta
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import quote
@@ -336,9 +337,18 @@ class CheckoutView(APIView):
     permission_classes = [IsAuthenticated]
     throttle_classes = [AdvertisingScopedRateThrottle]
     throttle_scope = 'ads_checkout'
+
+    @transaction.atomic
     def post(self, request, pk):
-        campaign = get_object_or_404(Campaign, pk=pk, owner=request.user)
-        if campaign.status != Campaign.Status.APPROVED or campaign.subscription_code:
+        # Serialize checkout attempts for this campaign (including requests
+        # from different devices and backend workers). Payment activation uses
+        # the same campaign lock.
+        campaign = get_object_or_404(
+            Campaign.objects.select_for_update(), pk=pk, owner=request.user,
+        )
+        if campaign.status in {Campaign.Status.ACTIVE, Campaign.Status.PAUSED} and campaign.payments.exists():
+            return Response({'payment_reconciled': True})
+        if campaign.status != Campaign.Status.APPROVED:
             raise serializers.ValidationError('This ad needs approval and must not already have a subscription.')
         if not getattr(settings, 'ADS_POLICY_APPROVED', False):
             raise serializers.ValidationError('Advertising checkout is closed until the Super Admin confirms revenue ownership, refund/dispute handling, and permitted ad categories.')
@@ -350,17 +360,56 @@ class CheckoutView(APIView):
         if not campaign.owner.email:
             raise serializers.ValidationError('Add an email address to your account before subscribing.')
         try:
+            if campaign.reference:
+                # The previous reference is authoritative until Paystack
+                # confirms a terminal unpaid outcome. Never treat a transport
+                # failure, missing reference, or unknown state as permission to
+                # initialize a second payment.
+                verified = ads_paystack_request(
+                    f"/transaction/verify/{quote(campaign.reference, safe='')}",
+                )
+                if verified.get('reference') != campaign.reference:
+                    raise PaymentProviderError('The previous advertising payment could not be matched. Contact the Super Admin before retrying.')
+                previous_status = verified.get('status')
+                if previous_status == 'success':
+                    activate_payment(campaign, verified)
+                    return Response({'payment_reconciled': True})
+                if previous_status in {'pending', 'ongoing', 'processing', 'queued'}:
+                    return Response({
+                        'message': 'Your previous payment is still being processed. Do not pay again; check its status shortly.',
+                    }, status=409)
+                if previous_status == 'abandoned' and campaign.updated_at > timezone.now() - timedelta(seconds=30):
+                    # Paystack may show abandoned immediately after
+                    # initialization, before the checkout form is completed.
+                    # Do not open a second link on a rapid repeat click.
+                    return Response({
+                        'message': 'A checkout was just opened. Complete it or wait 30 seconds before retrying.',
+                    }, status=409)
+                if previous_status not in {'failed', 'abandoned'}:
+                    return Response({
+                        'message': 'Your previous payment needs review. Contact the Super Admin before trying another payment.',
+                    }, status=409)
+            if campaign.subscription_code or campaign.payments.exists():
+                # An existing subscription/record may be waiting for provider
+                # reconciliation; do not open a second initial subscription.
+                return Response({
+                    'message': 'An advertising subscription or payment is already on record. Contact the Super Admin before retrying.',
+                }, status=409)
+
             recurring_amount = campaign_monthly_price_kobo(campaign)
             recurring_plan = plan_code(
                 campaign.plan, program=campaign.program, amount_kobo=recurring_amount,
             )
             founding = campaign.founding_offer_awarded and not campaign.payments.exists()
             amount = FOUNDING_FIRST_MONTH_KOBO if founding else recurring_amount
-            # Paystack treats references as single-use. Reusing campaign.reference
-            # makes every retry fail with duplicate_reference, so issue a fresh
-            # reference for each checkout attempt. The signed transaction metadata
-            # keeps older attempts reconcilable by the webhook.
+            # Only confirmed failed/abandoned attempts are replaced. Paystack
+            # treats references as single-use, so a permitted retry gets a
+            # fresh reference. Save it before initializing; if the provider
+            # times out or returns a malformed response, future checkout must
+            # verify this reference instead of opening another payment.
             reference = f'ad-{uuid.uuid4().hex}'
+            campaign.reference = reference
+            campaign.save(update_fields=['reference', 'updated_at'])
             payload = {'email': campaign.owner.email, 'amount': amount, 'currency': 'NGN', 'reference': reference,
                 'channels': ['card'] if founding else ['card', 'direct_debit'],
                 'metadata': {'ad_campaign_id': str(campaign.id), 'program_id': str(campaign.program_id or ''),
@@ -375,20 +424,23 @@ class CheckoutView(APIView):
             return Response({'message': str(exc)}, status=502)
         if data.get('reference') != reference or not data.get('authorization_url'):
             return Response({'message': 'Paystack did not return a valid checkout.'}, status=502)
-        campaign.reference = reference
-        campaign.save(update_fields=['reference'])
         return Response({'checkout_url': data['authorization_url'], 'founding_offer': bool(founding),
             'first_month_amount_ngn': amount // 100, 'renewal_amount_ngn': recurring_amount // 100})
 
 class VerifyView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, pk):
-        campaign = get_object_or_404(Campaign, pk=pk, owner=request.user)
+        campaign = get_object_or_404(
+            Campaign.objects.select_for_update(), pk=pk, owner=request.user,
+        )
         if not campaign.reference:
             raise serializers.ValidationError('Start checkout first.')
         try:
             data = ads_paystack_request(f"/transaction/verify/{quote(campaign.reference, safe='')}")
+            if data.get('reference') != campaign.reference:
+                raise PaymentProviderError('The verified payment reference did not match this campaign.')
             if data.get('status') == 'success':
                 activate_payment(campaign, data)
         except PaymentProviderError as exc:
