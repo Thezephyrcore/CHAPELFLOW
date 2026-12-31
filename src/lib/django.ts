@@ -385,8 +385,9 @@ export async function djangoRequest(
       "/auth/login/",
       json("POST", {
         [str(body.identifier).includes("@") ? "email" : "matric_no"]:
-          body.identifier,
+          str(body.identifier).trim(),
         password: body.password,
+        ...(typeof body.rememberMe === "boolean" ? { remember_me: body.rememberMe } : {}),
         ...(body.otp ? { otp: body.otp } : {}),
       }),
     );
