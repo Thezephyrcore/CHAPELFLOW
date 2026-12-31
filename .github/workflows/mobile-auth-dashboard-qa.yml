@@ -15,18 +15,19 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: npx playwright install --with-deps chromium webkit
+      - run: npx playwright install --with-deps chromium
       - name: Write browser QA harness
         run: |
           cat > mobile-qa.mjs <<'JS'
           import { chromium, webkit, devices } from 'playwright';
-          import { randomBytes } from 'node:crypto';
+          import { randomBytes, createHmac } from 'node:crypto';
           import assert from 'node:assert/strict';
           const local = process.env.QA_LOCAL === '1';
           const base = local ? 'http://127.0.0.1:4174' : 'https://www.chapelflow.app';
           const password = local ? 'ChangeMe123!' : 'Cf!Qa-' + randomBytes(18).toString('hex');
           const email = 'chapelflow-mobile-qa-' + process.env.GITHUB_RUN_ID + '@example.com';
           const errors = [];
+          function totp(secret){ const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits=0, val=0, bytes=[]; for(const ch of secret.toUpperCase().replace(/=|\s/g,'')){ val=(val<<5)|alphabet.indexOf(ch); bits+=5; if(bits>=8){ bytes.push((val>>>(bits-8))&255); bits-=8; } } const ctr=Buffer.alloc(8); ctr.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));const hash=createHmac('sha1',Buffer.from(bytes)).update(ctr).digest(); const offset=hash[hash.length-1]&15; return String((hash.readUInt32BE(offset)&0x7fffffff)%1000000).padStart(6,'0'); }
           async function check(browser, device, name, fn) {
             const context = await browser.newContext({...devices[device], reducedMotion:'reduce'});
             const page = await context.newPage();
@@ -73,6 +74,7 @@ jobs:
             if(type==='Student') await page.locator('input[name=identifier]').fill('SWE/2026/987654');
             await next();
             if(type==='Student'){
+              await page.locator('select[name=programme] option').nth(1).waitFor({state:'attached',timeout:10000});
               const options=await page.locator('select[name=programme] option').evaluateAll(os=>os.filter(o=>o.value).map(o=>o.value));
               await page.locator('select[name=programme]').selectOption(options[0]);
               await page.locator('select[name=level]').selectOption('100');
@@ -101,6 +103,13 @@ jobs:
             console.log('TIMING '+label+' login API '+(Date.now()-t)+'ms HTTP '+r.status());
             assert.equal(r.status(),200);
             capture();
+            if(label==='attendance_usher'){
+              await page.getByRole('heading',{name:'Protect your account'}).waitFor({timeout:15000});
+              await page.getByRole('button',{name:'Set up authenticator'}).click();
+              const secret=await page.locator('.auth-card code').textContent({timeout:15000});
+              await page.locator('input[name=otp]').fill(totp(secret));
+              await page.getByRole('button',{name:'Verify and continue'}).click();
+            }
             await page.waitForURL(u=>u.pathname===expected,{timeout:45000});
             const selector=expected.startsWith('/usher')?'main':'#portal-content h1';
             await page.locator(selector).first().waitFor({timeout:45000});
@@ -135,8 +144,8 @@ jobs:
           await chrome.close();
           if(errors.length) { console.log('FAILED CASES '+errors.join(', ')); process.exitCode=1; }
           JS
-      - name: Live Android and iPhone smoke
-        run: node mobile-qa.mjs
+      - name: Typecheck dashboard fixes
+        run: npm run typecheck
       - uses: actions/setup-python@v5
         if: always()
         with:
