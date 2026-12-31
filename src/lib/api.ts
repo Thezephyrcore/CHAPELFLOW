@@ -78,13 +78,28 @@ function bootstrapCsrfToken() {
 
 let refreshRequest: Promise<boolean> | null = null;
 let refreshRejected = false;
+let rejectedGeneration: string | null = null;
+const generationKey = "chapelflow-auth-generation";
+
+function authGeneration() {
+  try { return window.localStorage.getItem(generationKey); } catch { return null; }
+}
+
+function markAuthChanged() {
+  try { window.localStorage.setItem(generationKey, `${Date.now()}:${Math.random()}`); } catch { /* storage may be blocked */ }
+}
 
 function refreshSession() {
-  if (refreshRejected) return Promise.resolve(false);
+  if (refreshRejected && authGeneration() === rejectedGeneration) return Promise.resolve(false);
+  refreshRejected = false;
   if (!refreshRequest) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 60_000);
-    refreshRequest = (async () => {
+    const generation = authGeneration();
+    const rotate = async () => {
+      // Another tab may have completed rotation while we waited for the lock.
+      // Retry the original protected request with its fresh shared cookies.
+      if (generation !== authGeneration()) return true;
       const sendRefresh = (csrf: string | undefined) => fetch(`${API_BASE_URL}/auth/refresh/`, {
         method: "POST",
         credentials: "include",
@@ -104,6 +119,7 @@ function refreshSession() {
         // and CSRF errors must not be treated as a signed-out session.
         if ([400, 401].includes(response.status)) {
           refreshRejected = true;
+          rejectedGeneration = authGeneration();
           return false;
         }
         throw new ApiError({
@@ -113,8 +129,13 @@ function refreshSession() {
         });
       }
       rememberCsrfToken(await response.json());
+      markAuthChanged();
       return true;
-    })()
+    };
+    const rotation = typeof navigator !== "undefined" && navigator.locks
+      ? navigator.locks.request("chapelflow-refresh-session", { signal: controller.signal }, rotate)
+      : rotate();
+    refreshRequest = rotation
       .finally(() => {
         window.clearTimeout(timeout);
         refreshRequest = null;
@@ -273,10 +294,15 @@ async function rawRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (response.status === 204) return undefined as T;
     const payload = await response.json();
     rememberCsrfToken(payload);
-    if (path === "/auth/login/" || path === "/auth/login" || path === "/auth/local-super-admin-setup/") refreshRejected = false;
+    if (path === "/auth/login/" || path === "/auth/login" || path === "/auth/setup/super-admin/") {
+      refreshRejected = false;
+      markAuthChanged();
+    }
     if (path === "/auth/logout/" || path === "/auth/logout") {
       csrfTokenValue = null;
+      markAuthChanged();
       refreshRejected = true;
+      rejectedGeneration = authGeneration();
     }
     return payload as T;
   } catch (error) {
