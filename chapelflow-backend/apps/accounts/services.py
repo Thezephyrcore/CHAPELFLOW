@@ -54,19 +54,20 @@ def session_matches(user, token):
     return token.get("sid") == expected
 
 
-def issue_session_tokens(user):
+def issue_session_tokens(user, remember_me=True):
     from rest_framework_simplejwt.tokens import RefreshToken
 
     refresh = RefreshToken.for_user(user)
     if user.auth_session_id:
         refresh["sid"] = str(user.auth_session_id)
+    refresh["remember_me"] = bool(remember_me)
     refresh["role"] = user.role
     refresh["branch_id"] = str(user.branch_id) if user.branch_id else None
     refresh["refresh_jti"] = refresh["jti"]
     return {"access": str(refresh.access_token), "refresh": str(refresh)}
 
 
-def start_session(user):
+def start_session(user, remember_me=True):
     """Serialize login and refresh for one account across API workers."""
     with transaction.atomic():
         locked = User.objects.select_for_update().get(pk=user.pk)
@@ -76,7 +77,7 @@ def start_session(user):
         revoke_all_sessions(locked)
         locked.auth_session_id = uuid.uuid4()
         locked.save(update_fields=["auth_session_id"])
-        return issue_session_tokens(locked)
+        return issue_session_tokens(locked, remember_me=remember_me)
 
 
 def list_active_sessions(user: User):
