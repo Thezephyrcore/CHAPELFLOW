@@ -7,6 +7,7 @@ from django.core.mail import send_mail
 from django.db.models import Q
 from django.utils import timezone
 import secrets
+import hmac
 from http.cookies import Morsel
 from django.contrib.auth.tokens import default_token_generator
 from django.utils.encoding import force_str
@@ -112,6 +113,7 @@ def _set_auth_cookies(response, access, refresh):
     payload = getattr(response, "data", None)
     if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
         payload["data"]["csrf_token"] = csrf_token
+    response["Cache-Control"] = "no-store"
     return _mark_partitioned_local_cookies(response)
 
 
@@ -164,11 +166,13 @@ class RegisterView(APIView):
             return error_response("Email verification is temporarily unavailable. Please try again later.", status=503)
         if verify and not serializer.validated_data.get("email"):
             return error_response("An email address is required to verify your account.", {"email": ["Enter your email address."]}, status=400)
-        user = serializer.save()
+        with transaction.atomic():
+            user = serializer.save()
+            if verify:
+                user.is_active = False
+                user.save(update_fields=["is_active"])
+                _send_verification(user)
         if verify:
-            user.is_active = False
-            user.save(update_fields=["is_active"])
-            _send_verification(user)
             return success_response({"verification_required": True, "approval_required": False}, message="Check your email for a verification link.", status=201)
         return success_response(
             {"verification_required": False, "approval_required": False},
@@ -181,7 +185,10 @@ def _send_verification(user):
     from django.db import transaction
     from .tasks import send_registration_verification_email
     token = signing.dumps({"id": str(user.pk), "email": user.email}, salt="chapelflow-email-verification")
-    transaction.on_commit(lambda: send_registration_verification_email.delay(str(user.pk), token))
+    transaction.on_commit(
+        lambda: send_registration_verification_email.delay(str(user.pk), token),
+        robust=True,
+    )
 
 
 class VerifyEmailView(APIView):
@@ -245,17 +252,18 @@ class LocalSuperAdminSetupView(APIView):
                 return error_response("That email address is already in use.", status=400)
             user = User.objects.create_superuser(**serializer.validated_data)
 
-        tokens = RefreshToken.for_user(user)
+        from .services import start_session
+        tokens = start_session(user)
         response = success_response(
             {
-                "access": str(tokens.access_token),
-                "refresh": str(tokens),
+                "access": tokens["access"],
+                "refresh": tokens["refresh"],
                 "user": UserPublicSerializer(user).data,
             },
             message="Super Admin created and signed in.",
             status=201,
         )
-        return _set_auth_cookies(response, str(tokens.access_token), str(tokens))
+        return _set_auth_cookies(response, tokens["access"], tokens["refresh"])
 
 
 class LoginView(APIView):
@@ -284,8 +292,9 @@ class LoginView(APIView):
             record_login(user, request, successful=False, failure_reason="invalid_otp")
             return error_response("Enter a valid authenticator code to sign in.", {"otp": ["The code is missing or invalid."]}, status=400)
 
-        record_login(user, request, successful=True)
-        tokens = serializer.create_tokens(user)
+        with transaction.atomic():
+            tokens = serializer.create_tokens(user)
+            record_login(user, request, successful=True)
         response = success_response(
             {"access": tokens["access"], "refresh": tokens["refresh"], "user": UserPublicSerializer(user).data},
             message="Login successful.",
@@ -485,7 +494,7 @@ class RefreshView(APIView):
         if not request.data.get("refresh"):
             csrf_cookie = request.COOKIES.get(CSRF_COOKIE, "")
             csrf_header = request.headers.get("X-ChapelFlow-CSRF", "")
-            if not csrf_cookie or not csrf_header or csrf_cookie != csrf_header:
+            if not csrf_cookie or not csrf_header or not hmac.compare_digest(csrf_cookie, csrf_header):
                 return error_response("CSRF verification failed.", status=403)
         refresh_token = request.data.get("refresh") or request.COOKIES.get(REFRESH_COOKIE)
         if not refresh_token:
@@ -495,30 +504,25 @@ class RefreshView(APIView):
         except TokenError:
             return error_response("Invalid or expired refresh token.", status=401)
 
-        user_id = old_refresh.get("user_id")
-        user = User.objects.filter(pk=user_id, is_active=True).first()
-        if not user:
-            return error_response("Invalid or expired refresh token.", status=401)
+        from .services import issue_session_tokens, session_matches
 
-        # Rotate: blacklist the presented token, issue a fresh pair.
-        try:
-            old_refresh.blacklist()
-        except AttributeError:
-            # token_blacklist app not enabled in this environment -- degrade
-            # to non-rotating behavior rather than hard-failing.
-            pass
-        except TokenError:
-            return error_response("Invalid or expired refresh token.", status=401)
+        with transaction.atomic():
+            user = User.objects.select_for_update().filter(
+                pk=old_refresh.get("user_id"), is_active=True, deleted_at__isnull=True,
+            ).first()
+            if not user or not session_matches(user, old_refresh):
+                return error_response("Invalid or expired refresh token.", status=401)
+            # Recheck the blacklist after acquiring the lock: two workers
+            # must never rotate the same refresh token into two sessions.
+            try:
+                old_refresh = RefreshToken(refresh_token)
+                old_refresh.blacklist()
+            except TokenError:
+                return error_response("Invalid or expired refresh token.", status=401)
+            tokens = issue_session_tokens(user)
 
-        new_refresh = RefreshToken.for_user(user)
-        new_refresh["role"] = user.role
-        new_refresh["branch_id"] = str(user.branch_id) if user.branch_id else None
-
-        response = success_response(
-            {"access": str(new_refresh.access_token), "refresh": str(new_refresh)},
-            message="Token refreshed.",
-        )
-        return _set_auth_cookies(response, str(new_refresh.access_token), str(new_refresh))
+        response = success_response(tokens, message="Token refreshed.")
+        return _set_auth_cookies(response, tokens["access"], tokens["refresh"])
 
 
 class LogoutView(APIView):
@@ -531,7 +535,9 @@ class LogoutView(APIView):
             return _clear_auth_cookies(response)
         try:
             token = RefreshToken(refresh_token)
-            token.blacklist()
+            if str(token.get("user_id")) != str(request.user.pk):
+                raise TokenError("Invalid refresh token.")
+            revoke_session(request.user, token["jti"])
         except TokenError:
             response = error_response("Invalid or already-invalidated token.", status=400)
             return _clear_auth_cookies(response)
@@ -1029,7 +1035,7 @@ class SessionListView(APIView):
 
     def get(self, request):
         sessions = list_active_sessions(request.user)
-        current_jti = getattr(request.auth, "get", lambda *_: None)("jti") if request.auth else None
+        current_jti = getattr(request.auth, "get", lambda *_: None)("refresh_jti") if request.auth else None
         data = [
             {
                 "jti": token.jti,
@@ -1071,7 +1077,7 @@ class SessionRevokeAllView(APIView):
     def post(self, request):
         current_jti = None
         if request.data.get("keep_current"):
-            current_jti = getattr(request.auth, "get", lambda *_: None)("jti") if request.auth else None
+            current_jti = getattr(request.auth, "get", lambda *_: None)("refresh_jti") if request.auth else None
         count = revoke_all_sessions(request.user, except_jti=current_jti)
         from apps.audit.models import AuditAction
         from apps.audit.services import write_audit_log
