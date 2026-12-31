@@ -193,6 +193,10 @@ REST_FRAMEWORK = {
     "NUM_PROXIES": 1,
     "DEFAULT_THROTTLE_RATES": {
         "auth": "10/min",
+        "auth_login": "100/min",
+        "auth_login_identity": "10/min",
+        "auth_register": "30/min",
+        "auth_refresh": "60/min",
         "sync": "30/min",
         "attendance_scan": "20/min",
         "attendance_code_user": "8/min",
