@@ -51,6 +51,7 @@ export interface User {
   mfaRequired?: boolean;
   passwordChangeRequired?: boolean;
   community?: "student" | "staff" | "guest";
+  legacyVisitor?: boolean;
   id: string;
   name: string;
   email: string;
