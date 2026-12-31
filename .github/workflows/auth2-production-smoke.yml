@@ -1,0 +1,89 @@
+name: Auth 2.0 production smoke
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/auth2-production-smoke.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: chapel-auth-rollout-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify live signup, login, rotation and logout through the public domain
+        run: |
+          python - <<'PY'
+          import urllib.request, urllib.error, http.cookiejar, json, time, secrets, os
+
+          base = "https://chapelflow.app"
+          prefix = "/api/v1/auth/"
+          def client():
+              return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          def call(opener, path, payload=None, csrf=None, bearer=None):
+              headers = {"Accept": "application/json"}
+              if payload is not None:
+                  headers["Content-Type"] = "application/json"
+              if csrf:
+                  headers["X-ChapelFlow-CSRF"] = csrf
+              if bearer:
+                  headers["Authorization"] = "Bearer " + bearer
+              request = urllib.request.Request(base + path, data=None if payload is None else json.dumps(payload).encode(), headers=headers)
+              start = time.monotonic()
+              try:
+                  response = opener.open(request, timeout=25)
+              except urllib.error.HTTPError as error:
+                  response = error
+              with response:
+                  data = response.read()
+                  status = response.status
+              elapsed = round((time.monotonic()-start)*1000)
+              try:
+                  body = json.loads(data)
+              except ValueError:
+                  body = {}
+              return status, body, elapsed
+          def expect(result, status, label):
+              code, body, elapsed = result
+              print(f"{label}: HTTP {code}, {elapsed} ms", flush=True)
+              if code != status:
+                  raise RuntimeError(f"{label}: expected HTTP {status}, got {code}")
+              return body.get("data", {})
+          browser = client()
+          # The new privileged metrics route must exist but not be accessible anonymously.
+          for attempt in range(40):
+              try:
+                  status, _, _ = call(browser, prefix+"admin/health/")
+                  if status in (401, 403):
+                      break
+              except (OSError, TimeoutError):
+                  pass
+              time.sleep(10)
+          else:
+              raise RuntimeError("Auth 2.0 backend route not ready")
+          for route in ("/login", "/register"):
+              expect(call(browser, route), 200, "Page "+route)
+          email = "chapelflow-auth2-qa-" + os.environ["GITHUB_RUN_ID"] + "@example.com"
+          password = secrets.token_urlsafe(24) + "A1!"
+          print("Synthetic guest smoke account: " + email, flush=True)
+          registration = {"email": email, "first_name": "Auth QA", "last_name": "Synthetic Test", "password": password, "community": "GUEST"}
+          created = expect(call(browser, prefix+"register/", registration), 201, "Guest registration")
+          if created.get("verification_required"):
+              raise RuntimeError("Production verification policy changed; cannot complete signup smoke")
+          expect(call(browser, prefix+"register/", registration), 400, "Duplicate signup correctly rejected")
+          credentials = {"email": email, "password": password}
+          first = expect(call(browser, prefix+"login/", credentials), 200, "Login")
+          expect(call(browser, prefix+"me/"), 200, "Session verification")
+          second_browser = client()
+          second = expect(call(second_browser, prefix+"login/", credentials), 200, "Second login")
+          expect(call(client(), prefix+"me/", bearer=first["access"]), 401, "Old access revoked")
+          expect(call(client(), prefix+"refresh/", {"refresh": first["refresh"]}), 401, "Old refresh revoked")
+          rotation = expect(call(second_browser, prefix+"refresh/", {}, csrf=second["csrf_token"]), 200, "Cookie token refresh")
+          expect(call(client(), prefix+"refresh/", {"refresh": second["refresh"]}), 401, "Refresh replay rejected")
+          expect(call(second_browser, prefix+"me/"), 200, "Rotated cookie session")
+          expect(call(second_browser, prefix+"logout/", {}, csrf=rotation["csrf_token"]), 200, "Logout")
+          expect(call(client(), prefix+"me/", bearer=rotation["access"]), 401, "Logged-out access revoked")
+          print("Live Auth 2.0 smoke PASSED. Synthetic guest record retained for administrator cleanup; no real member was used.", flush=True)
+          PY
