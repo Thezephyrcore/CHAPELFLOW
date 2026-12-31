@@ -12,6 +12,8 @@ import {
 import { Link, Navigate } from "react-router-dom";
 import { useState, type FormEvent } from "react";
 import { hasPermission, useAuth } from "./auth-context";
+import { api } from "../lib/api";
+import { isDemoMode } from "../lib/fixtures";
 import {
   Badge,
   Button,
@@ -29,6 +31,11 @@ import {
 } from "../services/chapelflow";
 
 type Tab = "attendance" | "audit" | "security";
+type AuthHealth = {
+  available: boolean;
+  window: string;
+  operations: { operation: string; requests: number; success: number; client_errors: number; server_errors: number; p95_upper_ms: number | null; p95_overflow: boolean }[];
+};
 
 function localDateTime(timestamp: number) {
   const date = new Date(timestamp);
@@ -87,6 +94,13 @@ export function AdminOperationsPage() {
     queryKey: ["admin-audit"],
     queryFn: async () => (await securityService.auditLogs()).data,
     enabled: isSuperAdmin && tab === "audit",
+  });
+  const authHealth = useQuery({
+    queryKey: ["admin-auth-health"],
+    queryFn: async () => (await api.get<{ data: AuthHealth }>("/auth/admin/health")).data,
+    enabled: isSuperAdmin && tab === "security" && !isDemoMode,
+    refetchInterval: 60_000,
+    retry: false,
   });
   const activeSessions = useQuery({
     queryKey: ["admin-security-sessions"],
@@ -645,6 +659,22 @@ export function AdminOperationsPage() {
                   </tr>
                 ))}
               </tbody>
+            </table>
+          )}
+        </section>
+      )}
+      {isSuperAdmin && tab === "security" && !isDemoMode && (
+        <section className="table-panel">
+          <header><div className="panel-heading"><div>
+            <h2>Authentication health</h2>
+            <p>API request outcomes and estimated p95 duration for the current and previous 23 UTC hours.</p>
+          </div><Button variant="secondary" onClick={() => void authHealth.refetch()}>Refresh metrics</Button></div></header>
+          {authHealth.isPending ? <LoadingState label="Loading authentication health" /> : authHealth.isError || !authHealth.data?.available ? <p>Authentication metrics are unavailable. Please retry shortly.</p> : (
+            <table><thead><tr><th>Operation</th><th>Requests</th><th>Successful</th><th>Client errors</th><th>Server errors</th><th>p95 (upper bound)</th></tr></thead>
+              <tbody>{authHealth.data.operations.map((metric) => <tr key={metric.operation}>
+                <td>{metric.operation}</td><td>{metric.requests}</td><td>{metric.success}</td><td>{metric.client_errors}</td><td>{metric.server_errors}</td>
+                <td>{metric.p95_overflow ? ">10,000 ms" : metric.p95_upper_ms === null ? "No samples" : `${metric.p95_upper_ms} ms`}</td>
+              </tr>)}</tbody>
             </table>
           )}
         </section>
