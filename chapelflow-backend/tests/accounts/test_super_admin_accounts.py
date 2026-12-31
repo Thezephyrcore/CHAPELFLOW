@@ -106,7 +106,7 @@ class SuperAdminAccountTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         temporary_password = response.data["data"]["temporary_password"]
-        self.assertGreaterEqual(len(temporary_password), 12)
+        self.assertEqual(len(temporary_password), 12)
         account.refresh_from_db()
         self.assertTrue(account.check_password(temporary_password))
         self.assertFalse(account.check_password("Original-password-123!"))
@@ -226,3 +226,37 @@ class SuperAdminAccountTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("Super Admin", response.data["message"])
+
+    def test_recovery_request_is_queued_without_changing_password_and_resolved_on_reset(self):
+        from django.core.cache import cache
+        cache.clear()
+        account = User.objects.create_user(email="recover@example.edu", matric_no="SWE/2024/005",
+            password="Original-password-123!", branch=self.branch, role="MEMBER")
+        original_hash = account.password
+        client = APIClient()
+        unknown = client.post("/api/v1/auth/password-reset/", {"email": "unknown@example.edu"})
+        known = client.post("/api/v1/auth/password-reset/", {"matric_no": "swe/2024/005"})
+        self.assertEqual(unknown.status_code, 200)
+        self.assertEqual(known.status_code, 200)
+        self.assertEqual(known.data, unknown.data)
+        client.post("/api/v1/auth/password-reset/", {"email": account.email})
+        account.refresh_from_db()
+        self.assertEqual(account.password, original_hash)
+        self.assertFalse(account.password_change_required)
+        self.assertEqual(AuditLog.objects.filter(resource_id=str(account.pk), metadata__kind="password_recovery_request").count(), 1)
+        self.assertIn(client.get("/api/v1/auth/admin/accounts/?recovery=pending").status_code, (401, 403))
+        client.force_authenticate(self.admin)
+        pending = client.get("/api/v1/auth/admin/accounts/?recovery=pending")
+        self.assertEqual(pending.status_code, 200)
+        self.assertEqual(pending.data["data"]["count"], 1)
+        self.assertEqual(pending.data["data"]["items"][0]["id"], str(account.pk))
+        self.assertTrue(pending.data["data"]["items"][0]["recovery_requested_at"])
+        reset = client.post(f"/api/v1/auth/admin/accounts/{account.pk}/password-reset/")
+        self.assertEqual(reset.status_code, 200)
+        temporary = reset.data["data"]["temporary_password"]
+        self.assertEqual(len(temporary), 12)
+        self.assertEqual(reset["Cache-Control"], "no-store")
+        account.refresh_from_db()
+        self.assertTrue(account.check_password(temporary))
+        self.assertTrue(account.password_change_required)
+        self.assertEqual(client.get("/api/v1/auth/admin/accounts/?recovery=pending").data["data"]["count"], 0)

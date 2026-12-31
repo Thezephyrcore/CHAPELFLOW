@@ -44,16 +44,20 @@ function renderWithProviders(ui: React.ReactNode, initialEntries: string[] = ["/
 afterEach(() => vi.unstubAllGlobals());
 
 describe("authentication recovery flows", () => {
-  it("directs forgotten-password users to the Super Admin without exposing passwords", () => {
-    render(
-      <MemoryRouter>
-        <ForgotPasswordPage />
-      </MemoryRouter>,
-    );
-
-    expect(screen.getByRole("heading", { name: /contact the super admin/i })).toBeInTheDocument();
+  it("submits a recovery request without exposing credentials", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true, message: "Request received." }), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    render(<MemoryRouter><ForgotPasswordPage /></MemoryRouter>);
+    expect(screen.getByRole("heading", { name: /forgot your password/i })).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/registered email or matriculation number/i), "SWE/2024/005");
+    await user.click(screen.getByRole("button", { name: /request password recovery/i }));
+    expect(await screen.findByRole("heading", { name: /recovery request received/i })).toBeInTheDocument();
     expect(screen.getByText(/existing password cannot be viewed by anyone/i)).toBeInTheDocument();
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url, init]) =>
+      String(url).includes("/auth/password-reset/") && JSON.parse(init.body).matric_no === "SWE/2024/005")).toBe(true);
   });
 
   it("validates a complete six-digit OTP before submission", async () => {

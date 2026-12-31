@@ -427,7 +427,13 @@ class ChangePasswordSerializer(serializers.Serializer):
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
-    email = serializers.EmailField()
+    email = serializers.EmailField(required=False)
+    matric_no = serializers.CharField(required=False, max_length=150)
+
+    def validate(self, attrs):
+        if bool(attrs.get("email")) == bool(attrs.get("matric_no")):
+            raise serializers.ValidationError("Enter your email or matriculation number.")
+        return attrs
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Plus, Trash2, UserRoundCheck } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   Badge,
@@ -86,6 +86,9 @@ export function InstitutionalAccountsPage() {
   const [deleteAccount, setDeleteAccount] = useState<{ id: string; name: string } | null>(null);
   const [eraseAccount, setEraseAccount] = useState<{ id: string; name: string; identifier: string } | null>(null);
   const [temporaryPassword, setTemporaryPassword] = useState("");
+  const [recoveryOnly, setRecoveryOnly] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+  const passwordInput = useRef<HTMLInputElement>(null);
   const [searchDraft, setSearchDraft] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -98,8 +101,9 @@ export function InstitutionalAccountsPage() {
     queryFn: async () => (await chapelGroupService.list({ accountAssignment: true })).data,
   });
   const directory = useQuery({
-    queryKey: ["admin-account-directory", page, search],
-    queryFn: async () => (await adminAccountService.list(page, search)).data,
+    queryKey: ["admin-account-directory", page, search, recoveryOnly],
+    queryFn: async () => (await adminAccountService.list(page, search, recoveryOnly ? "pending" : "")).data,
+    refetchInterval: 60000,
   });
   const selectedOfficeDetails = offices.find((office) => office.code === selectedOffice);
   const fixedUnit = selectedOfficeDetails?.unit;
@@ -139,6 +143,7 @@ export function InstitutionalAccountsPage() {
       scope === "all" ? adminAccountService.resetPassword(id) : institutionalAccountService.resetPassword(id),
     onSuccess: (response) => {
       setTemporaryPassword(response.data.temporary_password);
+      setCopyStatus("");
       refresh();
     },
   });
@@ -163,7 +168,19 @@ export function InstitutionalAccountsPage() {
     if (reset.isPending) return;
     setResetAccount(null);
     setTemporaryPassword("");
+    setCopyStatus("");
     reset.reset();
+  }
+  async function copyTemporaryPassword() {
+    try {
+      await navigator.clipboard.writeText(temporaryPassword);
+      setCopyStatus("Password copied.");
+    } catch {
+      passwordInput.current?.focus();
+      passwordInput.current?.select();
+      passwordInput.current?.setSelectionRange(0, temporaryPassword.length);
+      setCopyStatus("Select and copy the password manually.");
+    }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -482,13 +499,14 @@ export function InstitutionalAccountsPage() {
             <input aria-label="Search all accounts" value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} placeholder="Name, email, or matric number" />
             <Button type="submit" variant="secondary">Search</Button>
           </form>
+          <label className="check-label"><input type="checkbox" checked={recoveryOnly} onChange={(event) => { setPage(1); setRecoveryOnly(event.target.checked); }} /> Recovery requests only</label>
         </header>
         {directory.isPending ? <LoadingState label="Loading all accounts" /> : directory.isError ?
           <ErrorState description={directory.error.message} onRetry={() => void directory.refetch()} /> : <>
             <table>
               <thead><tr><th>Account</th><th>Role</th><th>Branch</th><th>Status</th><th>Action</th></tr></thead>
               <tbody>{directory.data.items.map((account) => <tr key={account.id}>
-                <td><strong>{account.name || account.email || account.matric_no || "Unnamed account"}</strong><small>{account.email || account.matric_no}</small></td>
+                <td><strong>{account.name || account.email || account.matric_no || "Unnamed account"}</strong><small>{account.email || account.matric_no}</small>{account.recovery_requested_at && <small>Recovery requested · verify ownership</small>}</td>
                 <td>{account.role || "Member"}</td>
                 <td>{account.branch_name || "Global"}</td>
                 <td><Badge tone={account.deleted_at || !account.is_active ? "danger" : "success"}>{account.deleted_at ? "Removed" : account.is_active ? "Active" : "Suspended"}</Badge></td>
@@ -547,7 +565,7 @@ export function InstitutionalAccountsPage() {
             <>
               <Button
                 variant="secondary"
-                onClick={() => void navigator.clipboard.writeText(temporaryPassword)}
+                onClick={() => void copyTemporaryPassword()}
               >
                 Copy password
               </Button>
@@ -570,14 +588,15 @@ export function InstitutionalAccountsPage() {
           <div className="security-note" role="status">
             <KeyRound />
             <div>
-              <strong>{temporaryPassword}</strong>
-              <p>The user must change this immediately after signing in.</p>
+              <label className="field"><span>Temporary password</span><input ref={passwordInput} value={temporaryPassword} readOnly autoComplete="off" spellCheck={false} /></label>
+              <p role="status">{copyStatus}</p>
+              <p>Share only with the verified account owner through a secure channel. The user must change it immediately after signing in.</p>
             </div>
           </div>
         ) : (
           <div className="security-note">
             <KeyRound />
-            <p>The existing password cannot be recovered. Only a replacement can be issued.</p>
+            <p>Verify the account owner before issuing a replacement. A recovery request alone does not prove identity. The existing password cannot be recovered.</p>
           </div>
         )}
         {reset.isError && <p className="form-error" role="alert">{reset.error.message}</p>}

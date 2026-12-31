@@ -86,7 +86,11 @@ describe("institutional account provisioning", () => {
     expect(await screen.findByText("Ada Student")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Reset password" }));
     await user.click(screen.getByRole("button", { name: "Issue temporary password" }));
-    expect(await screen.findByText("One-time-Safe-987!")).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("One-time-Safe-987!")).toBeInTheDocument();
+    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await user.click(screen.getByRole("button", { name: "Copy password" }));
+    expect(copy).toHaveBeenCalledWith("One-time-Safe-987!");
+    expect(await screen.findByText("Password copied.")).toBeInTheDocument();
     expect(adminAccountService.resetPassword).toHaveBeenCalledWith("student-1");
   });
 

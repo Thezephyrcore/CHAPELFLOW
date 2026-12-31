@@ -4,7 +4,8 @@ from django.db import transaction
 from django.core.signing import BadSignature, SignatureExpired
 from django.core import signing
 from django.core.mail import send_mail
-from django.db.models import Q
+from django.db.models import Q, Max
+from datetime import timedelta
 from django.utils import timezone
 import secrets
 import hmac
@@ -566,6 +567,25 @@ class MeView(APIView):
         return success_response(UserPublicSerializer(request.user).data)
 
 
+def _pending_recovery_requests():
+    """Recent public recovery requests not followed by successful login or password change."""
+    from apps.audit.models import AuditAction, AuditLog
+    pending = dict(AuditLog.objects.filter(
+        action=AuditAction.COMMUNICATION_ACTION,
+        resource_type="accounts.User", metadata__kind="password_recovery_request",
+        created_at__gte=timezone.now() - timedelta(days=30),
+    ).values("resource_id").annotate(latest=Max("created_at")).values_list("resource_id", "latest"))
+    if pending:
+        resolved = AuditLog.objects.filter(
+            resource_type="accounts.User", resource_id__in=list(pending),
+            action__in=(AuditAction.LOGIN, AuditAction.PASSWORD_CHANGE),
+        ).values("resource_id").annotate(latest=Max("created_at")).values_list("resource_id", "latest")
+        for uid, latest in resolved:
+            if latest >= pending[uid]:
+                pending.pop(uid, None)
+    return pending
+
+
 class AdminAccountDirectoryView(APIView):
     """Paginated account inventory; credentials and password hashes never leave the server."""
     permission_classes = [IsSuperAdmin]
@@ -577,6 +597,9 @@ class AdminAccountDirectoryView(APIView):
             return error_response("Enter a valid page number.", status=400)
         page_size = 25
         accounts = User.objects.select_related("branch", "role_obj").order_by("-date_joined", "-id")
+        pending = _pending_recovery_requests()
+        if request.query_params.get("recovery") == "pending":
+            accounts = accounts.filter(pk__in=pending, is_active=True, deleted_at__isnull=True)
         search = request.query_params.get("search", "").strip()[:150]
         if search:
             accounts = accounts.filter(
@@ -597,6 +620,7 @@ class AdminAccountDirectoryView(APIView):
                 "deleted_at": account.deleted_at,
                 "date_joined": account.date_joined,
                 "can_reset": account.get_role_code() != Roles.SUPER_ADMIN and account.deleted_at is None,
+                "recovery_requested_at": pending.get(str(account.id)),
             } for account in accounts],
             "page": page,
             "page_size": page_size,
@@ -806,7 +830,7 @@ def _issue_temporary_password(request, account):
     characters = [
         secrets.choice(uppercase), secrets.choice(lowercase),
         secrets.choice(digits), secrets.choice(symbols),
-        *(secrets.choice(alphabet) for _ in range(14)),
+        *(secrets.choice(alphabet) for _ in range(8)),
     ]
     secrets.SystemRandom().shuffle(characters)
     temporary_password = "".join(characters)
@@ -984,16 +1008,36 @@ class ProfilePhotoUploadView(APIView):
 
 class PasswordResetRequestView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [ScopedRateThrottle, LoginIdentityThrottle]
     throttle_scope = "auth"
 
     def post(self, request):
+        from apps.audit.models import AuditAction, AuditLog
+        from .validators import normalize_matric_no
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        # Account recovery is administrator-assisted. Keep the response
-        # identical for every address so this endpoint cannot enumerate users.
+        data = serializer.validated_data
+        identifier = data.get("email") or data.get("matric_no")
+        lookup = Q(email__iexact=identifier) | Q(matric_no=normalize_matric_no(identifier))
+        # A public request is not proof of ownership. Never issue credentials here.
+        with transaction.atomic():
+            matches = list(User.objects.select_for_update().filter(lookup)[:2])
+            if len(matches) == 1:
+                account = matches[0]
+                if account.is_active and not account.deleted_at and account.get_role_code() != Roles.SUPER_ADMIN:
+                    recent = AuditLog.objects.filter(
+                        action=AuditAction.COMMUNICATION_ACTION, resource_type="accounts.User",
+                        resource_id=str(account.pk), metadata__kind="password_recovery_request",
+                        created_at__gte=timezone.now() - timedelta(minutes=15),
+                    ).exists()
+                    if not recent:
+                        AuditLog.objects.create(
+                            action=AuditAction.COMMUNICATION_ACTION,
+                            resource_type="accounts.User", resource_id=str(account.pk),
+                            metadata={"kind": "password_recovery_request"},
+                        )
         return success_response(
-            message="Contact the ChapelFlow Super Admin to receive a temporary password."
+            message="If the account is eligible, your recovery request has been sent to the ChapelFlow Super Admin. Ownership must be verified before a temporary password is issued."
         )
 
 
