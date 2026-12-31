@@ -1,4 +1,7 @@
 import logging
+import uuid
+
+from django.db import transaction
 
 from django.contrib.auth.tokens import default_token_generator
 from django.utils.encoding import force_bytes
@@ -45,6 +48,37 @@ def user_requires_mfa(user: User) -> bool:
     return user.role in getattr(settings, "MFA_ENFORCED_ROLES", [])
 
 
+def session_matches(user, token):
+    """Existing sessions remain valid until the first Auth 2.0 login."""
+    expected = str(user.auth_session_id) if user.auth_session_id else None
+    return token.get("sid") == expected
+
+
+def issue_session_tokens(user):
+    from rest_framework_simplejwt.tokens import RefreshToken
+
+    refresh = RefreshToken.for_user(user)
+    if user.auth_session_id:
+        refresh["sid"] = str(user.auth_session_id)
+    refresh["role"] = user.role
+    refresh["branch_id"] = str(user.branch_id) if user.branch_id else None
+    refresh["refresh_jti"] = refresh["jti"]
+    return {"access": str(refresh.access_token), "refresh": str(refresh)}
+
+
+def start_session(user):
+    """Serialize login and refresh for one account across API workers."""
+    with transaction.atomic():
+        locked = User.objects.select_for_update().get(pk=user.pk)
+        if not locked.is_active or locked.deleted_at or locked.password != user.password or locked.mfa_enabled != user.mfa_enabled:
+            from rest_framework.exceptions import AuthenticationFailed
+            raise AuthenticationFailed("Account changed. Please sign in again.")
+        revoke_all_sessions(locked)
+        locked.auth_session_id = uuid.uuid4()
+        locked.save(update_fields=["auth_session_id"])
+        return issue_session_tokens(locked)
+
+
 def list_active_sessions(user: User):
     """
     Active sessions == unexpired, non-blacklisted refresh tokens
@@ -68,21 +102,32 @@ def revoke_session(user: User, jti: str) -> bool:
     user can never revoke someone else's session by guessing a jti."""
     from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
-    token = OutstandingToken.objects.filter(user=user, jti=jti).first()
-    if not token:
-        return False
-    BlacklistedToken.objects.get_or_create(token=token)
-    return True
+    with transaction.atomic():
+        locked = User.objects.select_for_update().get(pk=user.pk)
+        token = OutstandingToken.objects.filter(user=locked, jti=jti).first()
+        if not token:
+            return False
+        if locked.auth_session_id and list_active_sessions(locked).filter(pk=token.pk).exists():
+            locked.auth_session_id = uuid.uuid4()
+            locked.save(update_fields=["auth_session_id"])
+        BlacklistedToken.objects.get_or_create(token=token)
+        return True
 
 
 def revoke_all_sessions(user: User, except_jti: str = None) -> int:
     """Blacklist every outstanding, non-expired token for `user`, optionally
     keeping the current session (except_jti) alive. Returns count revoked."""
-    count = 0
-    for token in list_active_sessions(user):
-        if except_jti and token.jti == except_jti:
-            continue
-        from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
-        BlacklistedToken.objects.get_or_create(token=token)
-        count += 1
-    return count
+    from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+
+    with transaction.atomic():
+        locked = User.objects.select_for_update().get(pk=user.pk)
+        sessions = list_active_sessions(locked)
+        preserve_current = bool(except_jti and sessions.filter(jti=except_jti).exists())
+        if not preserve_current and locked.auth_session_id:
+            locked.auth_session_id = uuid.uuid4()
+            locked.save(update_fields=["auth_session_id"])
+        if preserve_current:
+            sessions = sessions.exclude(jti=except_jti)
+        tokens = [BlacklistedToken(token=token) for token in sessions]
+        BlacklistedToken.objects.bulk_create(tokens, ignore_conflicts=True)
+        return len(tokens)
