@@ -556,15 +556,16 @@ export function RegisterPage() {
         const verification = Boolean(response.data.verificationRequired);
         setApprovalRequired(pending);
         setVerificationRequired(verification);
-        const identifier = merged.email.trim().toLowerCase();
+        const identifier = (merged.email ?? "").trim().toLowerCase();
+        const password = merged.password ?? "";
         setRegisteredIdentifier(identifier);
         const remember = form.has("remember");
-        if (remember) offerBrowserPasswordSave(identifier, merged.password);
+        if (remember) offerBrowserPasswordSave(identifier, password);
         if (!pending && !verification) {
           try {
             // Verify the exact signup credentials through the normal login path.
             // The API sets HttpOnly cookies; if login fails, registration has still succeeded.
-            const authenticated = await login(identifier, merged.password, "member", undefined, remember);
+            const authenticated = await login(identifier, password, "member", undefined, remember);
             setSignedInUser(authenticated);
           } catch {
             setError("Your account was created, but automatic sign-in could not finish. Sign in with the same email and password below; do not register again.");
