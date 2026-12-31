@@ -242,7 +242,7 @@ class LoginSerializer(serializers.Serializer):
         if not matric_no and not email:
             raise serializers.ValidationError({"matric_no": ["Provide a matriculation number or an email."]})
 
-        identifier = matric_no or email
+        identifier = (matric_no or email).strip()
         user = authenticate(request=self.context.get("request"), username=identifier, password=password)
 
         if user is None:
@@ -254,10 +254,8 @@ class LoginSerializer(serializers.Serializer):
         return attrs
 
     def create_tokens(self, user):
-        refresh = RefreshToken.for_user(user)
-        refresh["role"] = user.role
-        refresh["branch_id"] = str(user.branch_id) if user.branch_id else None
-        return {"access": str(refresh.access_token), "refresh": str(refresh)}
+        from .services import start_session
+        return start_session(user)
 
 
 class RegisterSerializer(serializers.Serializer):
@@ -325,6 +323,7 @@ class RegisterSerializer(serializers.Serializer):
             raise serializers.ValidationError("Department not found.")
 
     def validate_email(self, value):
+        value = value.strip().lower()
         if value and User.objects.filter(email__iexact=value).exists():
             raise serializers.ValidationError("An account with this email already exists.")
         return value
