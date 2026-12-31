@@ -165,7 +165,7 @@ def test_remember_me_cookie_policy_survives_refresh(remember):
         assert bool(response.cookies[key]["max-age"]) is remember
     refresh = response.data["data"]["refresh"]
     assert RefreshToken(refresh)["remember_me"] is remember
-    rotated = client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json")
+    rotated = client.post("/api/v1/auth/refresh/", {}, format="json", HTTP_X_CHAPELFLOW_CSRF=response.cookies["chapelflow_csrf"].value)
     assert rotated.status_code == 200, rotated.data
     assert bool(rotated.cookies["chapelflow_refresh"]["max-age"]) is remember
     assert RefreshToken(rotated.data["data"]["refresh"])["remember_me"] is remember
@@ -195,7 +195,7 @@ def test_immediate_signup_login_preserves_exact_password_and_normalizes_identifi
     assert signin.status_code == 200, signin.data
     assert signin.data["data"]["user"]["id"] == str(user.id)
     if community == "STUDENT":
-        matric = client.post("/api/v1/auth/login/", {
+        matric = APIClient().post("/api/v1/auth/login/", {
             "matric_no": " swe/2026/777 ", "password": password,
         }, format="json")
         assert matric.status_code == 200, matric.data
