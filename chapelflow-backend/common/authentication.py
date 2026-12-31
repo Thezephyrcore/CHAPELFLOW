@@ -31,6 +31,14 @@ class CookieJWTAuthentication(JWTAuthentication):
         "/api/v1/auth/refresh/",
     }
 
+    def get_user(self, validated_token):
+        from apps.accounts.services import session_matches
+
+        user = super().get_user(validated_token)
+        if user.deleted_at or not session_matches(user, validated_token):
+            raise AuthenticationFailed("Your session has expired. Please sign in again.")
+        return user
+
     def _enforce_required_password_change(self, request, result):
         if result is None:
             return None
