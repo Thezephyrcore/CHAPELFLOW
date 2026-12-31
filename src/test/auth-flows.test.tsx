@@ -109,7 +109,7 @@ describe("authentication recovery flows", () => {
                     },
                   ],
                 }
-              : { data: { verificationRequired: true } },
+              : url.includes("/auth/login") ? { data: { user: { id: "new-member", role: "MEMBER", community: "STUDENT", email: "student@example.edu.ng", first_name: "Ada" } } } : { data: { verification_required: false, approval_required: false } },
           ),
           {
             status: url.includes("/public/communities") ? 200 : 201,
@@ -127,7 +127,7 @@ describe("authentication recovery flows", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <RegisterPage />
+          <AuthProvider><RegisterPage /></AuthProvider>
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -169,6 +169,9 @@ describe("authentication recovery flows", () => {
       ).toBe(true),
     );
     expect(await screen.findByRole("heading", { name: "Your registration was successful." })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Continue to dashboard" })).toHaveAttribute("href", "/app");
+    const [, loginRequest] = fetchMock.mock.calls.find(([url]) => String(url).includes("/auth/login")) as [string, RequestInit];
+    expect(JSON.parse(String(loginRequest.body))).toMatchObject({ email: "student@example.edu.ng", password: "password-1", remember_me: true });
     expect(screen.queryByText(/we sent a verification link/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /resend verification email/i })).not.toBeInTheDocument();
     const [, request] = fetchMock.mock.calls.find(([url]) =>
