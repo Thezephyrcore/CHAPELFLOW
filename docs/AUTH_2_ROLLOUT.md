@@ -1,11 +1,10 @@
-# ChapelFlow Auth 2.0 — rollout
+# ChapelFlow Auth 2.0 rollout
 
-This first hardening increment retains existing role rules, MFA, password hashing, cookies and verification policy.
-
-- Apply accounts migration 0019 before starting the new API build. Existing accounts have a nullable session identifier; legacy tokens remain usable until that account signs in again. A successful new login invalidates older access and refresh tokens.
-- Refresh and login use a per-account PostgreSQL row lock; refresh replay is rejected. Session revocation invalidates Auth 2.0 access tokens.
-- Registration commits its inactive verification state along with the member record. Email enqueue happens only after commit; a failed enqueue does not misreport a successful registration as failed. Users can request a resend. Durable outbox and broker monitoring remain follow-up work.
-- Frontend stops repeated refresh attempts on terminal rejection and preserves retryability for transient errors.
-- Before merging: check all migrations and CI, take a database backup, validate Redis and worker configuration, verify staging with all roles and MFA, and benchmark login/signup/refresh p95. Never run load tests against production without an approved test window.
-- Rollback: redeploy the prior application code without reversing additive migration 0019. Be aware rollback also removes Auth 2.0 access-token invalidation, so prefer a forward fix for security regressions.
-- Follow-up: regional latency measurements, production connection pool sizing, case-insensitive email uniqueness migration after duplicate audit, durable email outbox, admin health metrics, cross-tab refresh coordination, and production smoke testing.
+- Auth 2.0 keeps the current production registration policy (verification disabled), role permissions, MFA and password hashing. New successful login revokes old sessions. Existing legacy sessions remain valid until next login.
+- Apply migrations 0019 and 0020 before starting the API. They add nullable/defaulted fields and a functional email lookup index; no account data is deleted or activated. Inactive legacy accounts without a pending-verification marker require administrator review rather than unsafe automatic reactivation.
+- Optional verification email delivery is a database-backed, leased outbox swept by Celery beat every 30 seconds; failure retries after the five-minute lease. Delivery is at-least-once and does not block HTTP. Production verification stays disabled.
+- API WSGI database connections have a configurable 60-second lifetime and health checks. Existing colocated Railway PostgreSQL/Redis remain unchanged.
+- Super Admin → Service control room → Security shows real Redis aggregated request status and estimated p95 latency for login/signup/refresh. No submitted identifiers, passwords, tokens or OTPs are tracked by this telemetry. It fails open and does not change authentication outcomes.
+- Before production: verify latest backup, full PostgreSQL/Redis and frontend CI, validate backend health and worker/beat builds, and observe Vercel deployment. Use only authorized test accounts for live successful login and signup. Never load-test live users' production infrastructure.
+- Rollback: redeploy last known-good app version while leaving the additive migrations in place. Do not reverse schema on production during rollback. Review old sessions if rollback removes revocation.
+- Report client-side end-to-end latency separately from the API percentile; a successful HTTP request includes legitimate business errors only as specified by status class. p95 is a bucket upper bound, not an exact quantile. Avoid region migrations before measured regional tests.
