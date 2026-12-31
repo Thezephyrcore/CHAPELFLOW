@@ -139,3 +139,13 @@ def test_redis_metrics_record_actual_request():
     new = next(row for row in after["operations"] if row["operation"] == "register")
     assert new["requests"] >= old["requests"] + 1
     assert new["success"] >= old["success"] + 1
+
+
+@pytest.mark.django_db
+def test_login_rate_limit_is_per_identifier_not_shared_campus_ip():
+    client = APIClient()
+    for _ in range(10):
+        assert client.post("/api/v1/auth/login/", {"email": "limited@example.org", "password": "bad"}, format="json").status_code == 400
+    assert client.post("/api/v1/auth/login/", {"email": "LIMITED@example.org", "password": "bad"}, format="json").status_code == 429
+    user = User.objects.create_user(email="another@example.org", password="StrongPass123!")
+    assert login(client, user.email)["access"]
