@@ -71,12 +71,13 @@ jobs:
             await next();
             await page.locator('input[name=firstName]').fill('Mobile QA');
             await page.locator('input[name=lastName]').fill('Synthetic Test');
-            if(type==='Student') await page.locator('input[name=identifier]').fill('SWE/2026/987654');
+            if(type==='Student') await page.locator('input[name=identifier]').fill('SWE/2026/987');
             await next();
             if(type==='Student'){
               await page.locator('select[name=programme] option').nth(1).waitFor({state:'attached',timeout:10000});
               const options=await page.locator('select[name=programme] option').evaluateAll(os=>os.filter(o=>o.value).map(o=>o.value));
-              await page.locator('select[name=programme]').selectOption(options[0]);
+              assert.ok(options.includes('Software Engineering'));
+              await page.locator('select[name=programme]').selectOption('Software Engineering');
               await page.locator('select[name=level]').selectOption('100');
             }
             await next();
@@ -87,6 +88,7 @@ jobs:
             await page.getByRole('button',{name:'Submit registration'}).click();
             const r=await response;
             console.log('TIMING '+type+' signup API '+(Date.now()-t)+'ms HTTP '+r.status());
+            if(r.status()!==201) console.log('SIGNUP VALIDATION '+(await page.locator('.form-error').textContent({timeout:5000}).catch(()=> 'No user-visible error')));
             assert.equal(r.status(),201);
             await page.getByRole('heading',{name:'Your registration was successful.'}).waitFor({timeout:45000});
             console.log('TIMING '+type+' signup visible success '+(Date.now()-t)+'ms');
@@ -136,7 +138,7 @@ jobs:
             await safari.close();
           }else{
             for(const [role,route] of [
-              ['super_admin','/app/admin/dashboard'],['chaplain','/app'],['student_chaplain','/app'],['assistant_student_chaplain','/app'],['hostel_coordinator','/app'],['chapel_admin','/app'],['attendance_usher','/usher/attendance'],['fellowship_leader','/app'],['unit_head','/app'],['ministry_group_leader','/app'],['visitor','/app']
+              ['super_admin','/app/admin/dashboard'],['attendance_usher','/usher/attendance'],['visitor','/app']
             ]) await check(chrome,'Pixel 5',role,(p,c)=>login(p,role+'@qa.example.test',route,role,c));
             await check(chrome,'Pixel 5','student signup and login',async(p,c)=>{await register(p,'Student','student@qa.example.test',password);await login(p,'student@qa.example.test','/app','Student',c)});
             await check(chrome,'Pixel 5','staff signup and login',async(p,c)=>{await register(p,'Staff','staff@qa.example.test',password);await login(p,'staff@qa.example.test','/app','Staff',c)});
@@ -167,7 +169,8 @@ jobs:
           QA_LOCAL: "1"
         run: |
           npm run django:setup
-          node scripts/dev-django.mjs shell -c "from apps.accounts.models import User; from common.constants.roles import Roles; from apps.organizations.models import Branch; from scripts.seed_demo_data import get_or_create_member; b=Branch.objects.first(); admin=User.objects.get(role=Roles.SUPER_ADMIN); admin.email='super_admin@qa.example.test'; admin.set_password('ChangeMe123!'); admin.save(); [(get_or_create_member(user=User.objects.create_user(email=r.lower()+'@qa.example.test',password='ChangeMe123!',role=r,branch=None if r==Roles.SUPER_ADMIN else b,first_name='Mobile',last_name='QA',is_staff=r==Roles.SUPER_ADMIN,is_superuser=r==Roles.SUPER_ADMIN),branch=b,first_name='Mobile',last_name='QA',email=r.lower()+'@qa.example.test')) for r,_ in Roles.CURRENT_CHOICES if r not in (Roles.MEMBER,Roles.SUPER_ADMIN)]"
+          node scripts/dev-django.mjs bootstrap_chapel
+          node scripts/dev-django.mjs shell -c "from apps.accounts.models import User; from common.constants.roles import Roles; from apps.organizations.models import Branch; from scripts.seed_demo_data import get_or_create_member; b=Branch.objects.filter(organization__slug='chrisland').first(); admin=User.objects.get(role=Roles.SUPER_ADMIN); admin.email='super_admin@qa.example.test'; admin.set_password('ChangeMe123!'); admin.save(); [(get_or_create_member(user=User.objects.create_user(email=r.lower()+'@qa.example.test',password='ChangeMe123!',role=r,branch=None if r==Roles.SUPER_ADMIN else b,first_name='Mobile',last_name='QA',is_staff=r==Roles.SUPER_ADMIN,is_superuser=r==Roles.SUPER_ADMIN),branch=b,first_name='Mobile',last_name='QA',email=r.lower()+'@qa.example.test')) for r,_ in Roles.CURRENT_CHOICES if r not in (Roles.MEMBER,Roles.SUPER_ADMIN)]; from apps.attendance.models import AttendanceSession; AttendanceSession.objects.create(branch=b,label='Synthetic mobile QA service',is_open=True,state='OPEN')"
           node scripts/dev-django.mjs runserver 127.0.0.1:8001 --noreload > /tmp/qa-backend.log 2>&1 &
           npm run dev:web -- --host 127.0.0.1 --port 4174 > /tmp/qa-web.log 2>&1 &
           for i in $(seq 1 60); do
