@@ -24,6 +24,7 @@ from common.constants.roles import Roles
 from common.permissions.rbac import IsChapelAdminOrSuperAdmin, IsSuperAdmin, user_has_completed_required_mfa
 from common.utils.responses import error_response, success_response
 from .models import RolePermission
+from .throttles import LoginIdentityThrottle
 from .serializers import (
     ChangePasswordSerializer,
     LoginSerializer,
@@ -155,7 +156,7 @@ class RegisterView(APIView):
     """
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "auth"
+    throttle_scope = "auth_register"
 
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
@@ -283,8 +284,8 @@ class LoginView(APIView):
     {email, password} for staff/admins. See serializers.LoginSerializer.
     """
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "auth"
+    throttle_classes = [ScopedRateThrottle, LoginIdentityThrottle]
+    throttle_scope = "auth_login"
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data, context={"request": request})
@@ -496,7 +497,7 @@ class RefreshView(APIView):
     """
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "auth"
+    throttle_scope = "auth_refresh"
 
     def post(self, request):
         # Browser cookie refreshes are cross-site on separate *.onrender.com
