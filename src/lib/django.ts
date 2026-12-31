@@ -514,7 +514,7 @@ export async function djangoRequest(
   if (route === "/auth/forgot-password")
     return call(
       "/auth/password-reset/",
-      json("POST", { email: body.identifier }),
+      json("POST", { [str(body.identifier).includes("@") ? "email" : "matric_no"]: str(body.identifier).trim() }),
     );
   if (route === "/auth/reset-password")
     return call(
