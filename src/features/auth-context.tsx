@@ -40,8 +40,7 @@ async function loadCurrentUser() {
   // member on the sign-in page. A 401 is an ordinary signed-out session.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      // /me is read-only. The client bootstraps CSRF on demand if a
-      // refresh or mutation requires it, avoiding an initial round trip.
+      await api.get<{ data: { csrf_token: string } }>("/auth/csrf");
       return await api.get<{ data: User }>("/auth/me");
     } catch (error) {
       if (!(error instanceof ApiError) || ![0, 408, 502, 503, 504].includes(error.status) || attempt === 1)
