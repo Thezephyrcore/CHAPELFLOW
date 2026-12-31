@@ -77,8 +77,10 @@ function bootstrapCsrfToken() {
 }
 
 let refreshRequest: Promise<boolean> | null = null;
+let refreshRejected = false;
 
 function refreshSession() {
+  if (refreshRejected) return Promise.resolve(false);
   if (!refreshRequest) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 60_000);
@@ -97,7 +99,19 @@ function refreshSession() {
       if (await isCsrfFailure(response) && await bootstrapCsrfToken()) {
         response = await sendRefresh(csrfCookie());
       }
-      if (!response.ok) return false;
+      if (!response.ok) {
+        // Only terminal token failures suppress refresh. Outages, rate limits
+        // and CSRF errors must not be treated as a signed-out session.
+        if ([400, 401].includes(response.status)) {
+          refreshRejected = true;
+          return false;
+        }
+        throw new ApiError({
+          code: "SESSION_REFRESH_FAILED",
+          message: "Unable to renew your session. Please retry shortly.",
+          status: response.status,
+        });
+      }
       rememberCsrfToken(await response.json());
       return true;
     })()
@@ -259,7 +273,11 @@ async function rawRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (response.status === 204) return undefined as T;
     const payload = await response.json();
     rememberCsrfToken(payload);
-    if (path === "/auth/logout/" || path === "/auth/logout") csrfTokenValue = null;
+    if (path === "/auth/login/" || path === "/auth/login" || path === "/auth/local-super-admin-setup/") refreshRejected = false;
+    if (path === "/auth/logout/" || path === "/auth/logout") {
+      csrfTokenValue = null;
+      refreshRejected = true;
+    }
     return payload as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
