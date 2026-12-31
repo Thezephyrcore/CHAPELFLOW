@@ -18,6 +18,7 @@ export function UsherCheckpointQr({ compact = false, expectedSessionId }: { comp
     queryKey: ["usher-checkpoint"],
     queryFn: async () => (await attendanceService.usherCheckpoint()).data,
     refetchInterval: false,
+    retry: (failureCount, error) => !(error instanceof ApiError && error.status === 404) && failureCount < 2,
     refetchOnWindowFocus: true,
   });
   const { data, error, isError, isPending, refetch } = checkpoint;
@@ -55,6 +56,7 @@ export function UsherCheckpointQr({ compact = false, expectedSessionId }: { comp
   }, [data, user]);
 
   if (isPending) return <LoadingState label="Preparing your secure attendance checkpoint" />;
+  if (isError && error instanceof ApiError && error.status === 404 && /no attendance session is currently open/i.test(error.message)) return <section className="usher-checkpoint__card" aria-live="polite"><div className="usher-checkpoint__status"><Clock3 /> Checkpoint waiting</div><h2>No attendance session is currently open.</h2><p>When chapel administration opens a service, refresh to display your secure QR and attendance code.</p><Button variant="secondary" icon={<RefreshCw />} onClick={() => void refetch()}>Check for an open service</Button></section>;
   if (isError) return <ErrorState description={error.message} onRetry={() => void refetch()} />;
   if (expectedSessionId && data.session.id !== expectedSessionId)
     return <ErrorState description="The live checkpoint belongs to a different attendance session." onRetry={() => void refetch()} />;
