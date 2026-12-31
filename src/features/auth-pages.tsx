@@ -903,30 +903,52 @@ export function RegisterPage() {
 }
 
 export function ForgotPasswordPage() {
+  const [loading, setLoading] = useState(false);
+  const [complete, setComplete] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const identifier = String(new FormData(event.currentTarget).get("identifier") || "").trim();
+    if (!identifier || identifier.length > 150) {
+      setError("Enter your registered email or matriculation number.");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      await authService.forgotPassword(identifier);
+      setComplete(true);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to submit your request. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   return (
     <div className="auth-card">
       <div className="auth-heading">
-        <span className="auth-icon">
-          <Mail />
-        </span>
+        <span className="auth-icon"><Mail /></span>
         <p className="eyebrow">Account recovery</p>
-        <h1>Contact the Super Admin</h1>
-        <p>
-          Ask the ChapelFlow Super Admin to reset your account. They will give
-          you a temporary password that must be changed immediately after you
-          sign in.
-        </p>
+        <h1>{complete ? "Recovery request received" : "Forgot your password?"}</h1>
+        <p>{complete
+          ? "If your account is eligible, the Super Admin will review the request. Your password has not been changed."
+          : "Enter your registered email or matriculation number to ask the Super Admin for secure account recovery."}</p>
       </div>
+      {!complete && (
+        <form onSubmit={(event) => void submit(event)} noValidate>
+          <Field name="identifier" label="Registered email or matriculation number" autoComplete="username" required />
+          {error && <div className="form-error" role="alert">{error}</div>}
+          <Button type="submit" className="full-button" loading={loading} disabled={loading}>Request password recovery</Button>
+        </form>
+      )}
       <div className="security-note">
         <ShieldCheck />
-        <p>
-          Your existing password cannot be viewed by anyone. The Super Admin
-          can only replace it with a temporary password.
-        </p>
+        <p>Your existing password cannot be viewed by anyone. The Super Admin verifies your identity before issuing a temporary password, which you must change after signing in. Your existing records are preserved.</p>
       </div>
-      <Link className="button button--secondary full-button" to="/login">
-        Return to sign in
-      </Link>
+      <p>Need assistance? Contact the Chapel through its <a href="mailto:chapel@chrislanduniversity.edu">official email</a>. Never send your password or verification codes.</p>
+      <Link className="button button--secondary full-button" to="/login">Return to sign in</Link>
     </div>
   );
 }
