@@ -10,6 +10,10 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 app.autodiscover_tasks()
 
 app.conf.beat_schedule = {
+    "auth-verification-outbox": {
+        "task": "apps.accounts.tasks.dispatch_pending_verification_emails",
+        "schedule": 30.0,
+    },
     # Spec Phase 5: "New visitor -> Follow-up task -> Assignment ->
     # Reminder -> Completion... use Celery for scheduled reminders."
     "visitor-follow-up-reminders": {

@@ -156,7 +156,7 @@ class TestAuthenticationSecurity:
         
         # Set aggressive rate limit for testing
         original_rates = ScopedRateThrottle.THROTTLE_RATES
-        ScopedRateThrottle.THROTTLE_RATES = {**original_rates, "auth": "3/min"}
+        ScopedRateThrottle.THROTTLE_RATES = {**original_rates, "auth_login": "3/min"}
         
         try:
             # Attempt 4 logins (exceeds 3/min limit)

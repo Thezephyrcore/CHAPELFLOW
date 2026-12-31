@@ -87,6 +87,7 @@ MIDDLEWARE = [
     "common.middleware.audit_middleware.AuditContextMiddleware",
     "common.middleware.request_id.RequestIDMiddleware",
     "common.middleware.slow_requests.SlowRequestMiddleware",
+    "common.middleware.auth_metrics.AuthMetricsMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -132,11 +133,14 @@ else:
 # --------------------------------------------------------------------------
 # Auth
 # --------------------------------------------------------------------------
+# Gunicorn WSGI workers reuse connections while periodically checking liveness.
+# The bounded lifetime can be overridden for a managed connection pool.
+DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 AUTH_USER_MODEL = "accounts.User"
 
 AUTHENTICATION_BACKENDS = [
     "apps.accounts.backends.MatricOrEmailBackend",
-    "django.contrib.auth.backends.ModelBackend",
 ]
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -189,6 +193,10 @@ REST_FRAMEWORK = {
     "NUM_PROXIES": 1,
     "DEFAULT_THROTTLE_RATES": {
         "auth": "10/min",
+        "auth_login": "100/min",
+        "auth_login_identity": "10/min",
+        "auth_register": "30/min",
+        "auth_refresh": "60/min",
         "sync": "30/min",
         "attendance_scan": "20/min",
         "attendance_code_user": "8/min",

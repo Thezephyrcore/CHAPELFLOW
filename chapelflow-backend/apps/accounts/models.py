@@ -184,6 +184,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     )
 
     is_active = models.BooleanField(default=True)
+    auth_session_id = models.UUIDField(null=True, blank=True, editable=False)
+    verification_pending = models.BooleanField(default=False, editable=False)
+    verification_email_due_at = models.DateTimeField(null=True, blank=True, editable=False, db_index=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
     is_staff = models.BooleanField(default=False)
     mfa_enabled = models.BooleanField(default=False)
@@ -215,6 +218,7 @@ class User(AbstractBaseUser, PermissionsMixin):
         indexes = [
             models.Index(fields=["matric_no"]),
             models.Index(fields=["email"]),
+            models.Index(models.functions.Upper("email"), name="acct_email_upper_idx"),
             models.Index(fields=["role"]),
         ]
         constraints = [

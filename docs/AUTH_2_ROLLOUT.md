@@ -1,0 +1,10 @@
+# ChapelFlow Auth 2.0 rollout
+
+- Auth 2.0 keeps the current production registration policy (verification disabled), role permissions, MFA and password hashing. New successful login revokes old sessions. Existing legacy sessions remain valid until next login.
+- Apply migrations 0019 and 0020 before starting the API. They add nullable/defaulted fields and a functional email lookup index; no account data is deleted or activated. Inactive legacy accounts without a pending-verification marker require administrator review rather than unsafe automatic reactivation.
+- Optional verification email delivery is a database-backed, leased outbox swept by Celery beat every 30 seconds; failure retries after the five-minute lease. Delivery is at-least-once and does not block HTTP. Production verification stays disabled.
+- API WSGI database connections have a configurable 60-second lifetime and health checks. Existing colocated Railway PostgreSQL/Redis remain unchanged.
+- Super Admin → Service control room → Security shows real Redis aggregated request status and estimated p95 latency for login/signup/refresh. No submitted identifiers, passwords, tokens or OTPs are tracked by this telemetry. It fails open and does not change authentication outcomes.
+- Before production: verify latest backup, full PostgreSQL/Redis and frontend CI, validate backend health and worker/beat builds, and observe Vercel deployment. Use only authorized test accounts for live successful login and signup. Never load-test live users' production infrastructure.
+- Rollback: redeploy last known-good app version while leaving the additive migrations in place. Do not reverse schema on production during rollback. Review old sessions if rollback removes revocation.
+- Report client-side end-to-end latency separately from the API percentile; a successful HTTP request includes legitimate business errors only as specified by status class. p95 is a bucket upper bound, not an exact quantile. Avoid region migrations before measured regional tests.
