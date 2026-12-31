@@ -56,6 +56,8 @@ jobs:
             const t=Date.now();
             await page.goto(base+path,{waitUntil:'domcontentloaded',timeout:45000});
             await page.locator(selector).waitFor({state:'visible',timeout:45000});
+            const consent=page.getByRole('button',{name:'Use necessary only'});
+            if(await consent.isVisible()) await consent.click();
             console.log('TIMING '+name+' '+(Date.now()-t)+'ms');
             await layout(page,name);
           }
@@ -79,6 +81,7 @@ jobs:
             await page.locator('input[name=acceptedPolicies]').check();
             const t=Date.now();
             const response=page.waitForResponse(r=>r.url().includes('/api/v1/auth/register/')&&r.request().method()==='POST',{timeout:45000});
+            response.catch(()=>{});
             await page.getByRole('button',{name:'Submit registration'}).click();
             const r=await response;
             console.log('TIMING '+type+' signup API '+(Date.now()-t)+'ms HTTP '+r.status());
@@ -92,6 +95,7 @@ jobs:
             await page.locator('input[name=password]').fill(password);
             const t=Date.now();
             const response=page.waitForResponse(r=>r.url().includes('/api/v1/auth/login/')&&r.request().method()==='POST',{timeout:45000});
+            response.catch(()=>{});
             await page.getByRole('button',{name:'Sign in',exact:true}).click();
             const r=await response;
             console.log('TIMING '+label+' login API '+(Date.now()-t)+'ms HTTP '+r.status());
@@ -154,7 +158,7 @@ jobs:
           QA_LOCAL: "1"
         run: |
           npm run django:setup
-          node scripts/dev-django.mjs shell -c "from apps.accounts.models import User; from common.constants.roles import Roles; from apps.organizations.models import Branch; from scripts.seed_demo_data import get_or_create_member; b=Branch.objects.first(); [(get_or_create_member(user=User.objects.create_user(email=r.lower()+'@qa.example.test',password='ChangeMe123!',role=r,branch=None if r==Roles.SUPER_ADMIN else b,first_name='Mobile',last_name='QA',is_staff=r==Roles.SUPER_ADMIN,is_superuser=r==Roles.SUPER_ADMIN),branch=b,first_name='Mobile',last_name='QA',email=r.lower()+'@qa.example.test')) for r,_ in Roles.CURRENT_CHOICES if r!=Roles.MEMBER]"
+          node scripts/dev-django.mjs shell -c "from apps.accounts.models import User; from common.constants.roles import Roles; from apps.organizations.models import Branch; from scripts.seed_demo_data import get_or_create_member; b=Branch.objects.first(); admin=User.objects.get(role=Roles.SUPER_ADMIN); admin.email='super_admin@qa.example.test'; admin.set_password('ChangeMe123!'); admin.save(); [(get_or_create_member(user=User.objects.create_user(email=r.lower()+'@qa.example.test',password='ChangeMe123!',role=r,branch=None if r==Roles.SUPER_ADMIN else b,first_name='Mobile',last_name='QA',is_staff=r==Roles.SUPER_ADMIN,is_superuser=r==Roles.SUPER_ADMIN),branch=b,first_name='Mobile',last_name='QA',email=r.lower()+'@qa.example.test')) for r,_ in Roles.CURRENT_CHOICES if r not in (Roles.MEMBER,Roles.SUPER_ADMIN)]"
           node scripts/dev-django.mjs runserver 127.0.0.1:8001 --noreload > /tmp/qa-backend.log 2>&1 &
           npm run dev:web -- --host 127.0.0.1 --port 4174 > /tmp/qa-web.log 2>&1 &
           for i in $(seq 1 60); do
