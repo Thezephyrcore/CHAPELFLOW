@@ -170,8 +170,9 @@ class RegisterView(APIView):
             user = serializer.save()
             if verify:
                 user.is_active = False
-                user.save(update_fields=["is_active"])
-                _send_verification(user)
+                user.verification_pending = True
+                user.verification_email_due_at = timezone.now()
+                user.save(update_fields=["is_active", "verification_pending", "verification_email_due_at"])
         if verify:
             return success_response({"verification_required": True, "approval_required": False}, message="Check your email for a verification link.", status=201)
         return success_response(
@@ -179,16 +180,6 @@ class RegisterView(APIView):
             message="Registration successful. Sign in with your new ChapelFlow account.",
             status=201,
         )
-
-
-def _send_verification(user):
-    from django.db import transaction
-    from .tasks import send_registration_verification_email
-    token = signing.dumps({"id": str(user.pk), "email": user.email}, salt="chapelflow-email-verification")
-    transaction.on_commit(
-        lambda: send_registration_verification_email.delay(str(user.pk), token),
-        robust=True,
-    )
 
 
 class VerifyEmailView(APIView):
@@ -199,13 +190,17 @@ class VerifyEmailView(APIView):
     def post(self, request):
         try:
             payload = signing.loads(str(request.data.get("token") or ""), salt="chapelflow-email-verification", max_age=24 * 3600)
-            user = User.objects.get(pk=payload["id"], email__iexact=payload["email"])
+            with transaction.atomic():
+                user = User.objects.select_for_update().get(
+                    pk=payload["id"], email__iexact=payload["email"],
+                    is_active=False, deleted_at__isnull=True, verification_pending=True,
+                )
+                user.is_active = True
+                user.verification_pending = False
+                user.verification_email_due_at = None
+                user.save(update_fields=["is_active", "verification_pending", "verification_email_due_at"])
         except (BadSignature, SignatureExpired, User.DoesNotExist, KeyError, ValueError, TypeError):
             return error_response("This verification link has expired or was already used.", status=400)
-        if user.is_active:
-            return error_response("This verification link has already been used.", status=400)
-        user.is_active = True
-        user.save(update_fields=["is_active"])
         return success_response({"verified": True})
 
 
@@ -216,11 +211,26 @@ class ResendVerificationView(APIView):
 
     def post(self, request):
         email = str(request.data.get("email") or "").strip()
-        if email:
-            user = User.objects.filter(email__iexact=email, is_active=False).first()
-            if user and settings.EMAIL_VERIFICATION_REQUIRED:
-                _send_verification(user)
+        if email and settings.EMAIL_VERIFICATION_REQUIRED:
+            # Queue only purpose-marked registrations. Never reactivate or
+            # send recovery links to a suspended institutional account.
+            User.objects.filter(
+                email__iexact=email, is_active=False, deleted_at__isnull=True,
+                verification_pending=True, verification_email_due_at__isnull=True,
+            ).update(verification_email_due_at=timezone.now())
         return success_response(message="If this email has a pending registration, a new link will arrive shortly.")
+
+
+class AuthHealthView(APIView):
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
+
+    def get(self, request):
+        if not user_has_completed_required_mfa(request.user):
+            return error_response("Complete MFA enrollment first.", status=403)
+        from common.middleware.auth_metrics import auth_metrics_snapshot
+        response = success_response(auth_metrics_snapshot())
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class LocalSuperAdminSetupView(APIView):
