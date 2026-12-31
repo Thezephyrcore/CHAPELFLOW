@@ -1026,11 +1026,12 @@ export interface AdminAccountSummary {
   deleted_at: string | null;
   date_joined: string;
   can_reset: boolean;
+  recovery_requested_at?: string | null;
 }
 
 export const adminAccountService = {
-  list: (page = 1, search = "") => api.get<{ data: { items: AdminAccountSummary[]; page: number; page_size: number; count: number } }>(
-    `/admin/accounts${queryString({ page, search })}`,
+  list: (page = 1, search = "", recovery = "") => api.get<{ data: { items: AdminAccountSummary[]; page: number; page_size: number; count: number } }>(
+    `/admin/accounts${queryString({ page, search, ...(recovery ? { recovery } : {}) })}`,
   ),
   resetPassword: (id: string) => api.post<{ data: { temporary_password: string; password_change_required: boolean } }>(
     `/admin/accounts/${encodeURIComponent(id)}/password-reset`,
