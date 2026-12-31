@@ -66,7 +66,8 @@ function user(value: Row): User {
     str(value.institutional_group_name).trim().toLowerCase() === "treasurer";
   const mappedRole = isTreasurerAssignment ? "treasurer" : role(value.role);
   const communityValue = str(value.community).toUpperCase();
-  const community = communityValue === "STAFF"
+  const legacyVisitor = str(value.role).toUpperCase() === "VISITOR";
+  const community = legacyVisitor ? "guest" : communityValue === "STAFF"
     ? "staff"
     : communityValue === "GUEST"
       ? "guest"
@@ -136,6 +137,7 @@ function user(value: Row): User {
     mfaRequired: value.mfa_required === true,
     passwordChangeRequired: Boolean(value.password_change_required),
     community,
+    legacyVisitor,
   };
 }
 
