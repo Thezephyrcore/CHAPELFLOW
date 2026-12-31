@@ -233,6 +233,7 @@ class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField(required=False, allow_blank=False)
     password = serializers.CharField(write_only=True, trim_whitespace=False)
     otp = serializers.CharField(required=False, allow_blank=True)
+    remember_me = serializers.BooleanField(required=False, default=True)
 
     def validate(self, attrs):
         matric_no = attrs.get("matric_no")
@@ -255,7 +256,7 @@ class LoginSerializer(serializers.Serializer):
 
     def create_tokens(self, user):
         from .services import start_session
-        return start_session(user)
+        return start_session(user, remember_me=self.validated_data.get('remember_me', True))
 
 
 class RegisterSerializer(serializers.Serializer):
