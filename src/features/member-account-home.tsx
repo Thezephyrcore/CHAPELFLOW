@@ -14,10 +14,17 @@ export function MemberAccountHomePage() {
   const announcements = useQuery({
     queryKey: ["account-announcements"],
     queryFn: async () => (await accountContentService.announcements()).data,
+    enabled: Boolean(user && !user.legacyVisitor),
   });
   const label = accountLabel(user?.community);
   const firstName = user?.name.split(/\s+/)[0] || label.toLowerCase();
 
+  if (user?.legacyVisitor) return (
+    <div className="account-home">
+      <PageHeader eyebrow="Visitor account" title={`Welcome, ${firstName}.`} description="Explore public chapel information and contact the chapel office for account support." />
+      <section className="panel account-home__welcome"><div><h2>Services and public events</h2><p>Visit the chapel or learn more about upcoming programmes.</p></div><div className="button-row"><Link className="button button--primary" to="/service-times">Service times</Link><Link className="button button--secondary" to="/events">Public events</Link><Link className="button button--secondary" to="/contact">Contact the chapel</Link></div></section>
+    </div>
+  );
   return (
     <div className="account-home">
       <PageHeader

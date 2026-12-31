@@ -124,7 +124,7 @@ export function LiveDashboardPage() {
   const communities = useQuery({
     queryKey: queryKeys.communities(),
     queryFn: async () => (await communityService.mine()).data,
-    enabled: Boolean(user?.permissions.includes("community:view")),
+    enabled: Boolean(user && ["unit_leader", "fellowship_leader", "treasurer"].includes(user.role) && user.permissions.includes("community:view")),
   });
   if (query.isPending) return <LoadingState label="Loading dashboard" />;
   if (query.isError)

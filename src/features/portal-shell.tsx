@@ -670,7 +670,7 @@ export function PortalShell() {
             More
           </button>
         </nav>
-        {user.role === "member" && location.pathname === "/app" && !isDemoMode && <BirthdayPrompt userId={user.id} />}
+        {user.role === "member" && !user.legacyVisitor && location.pathname === "/app" && !isDemoMode && <BirthdayPrompt userId={user.id} />}
         {(location.pathname === "/app" || location.pathname === "/app/admin/dashboard") && !isDemoMode && online && <DashboardAdPopup userId={user.id} />}
       </div>
       {user.role !== "member" && <SearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />}
