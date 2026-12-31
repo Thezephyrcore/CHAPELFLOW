@@ -9,7 +9,8 @@ from django.test import override_settings
 def test_email_verification_activates_once(api_client, make_user):
     user = make_user(email="verify-me@chapelflow.test")
     user.is_active = False
-    user.save(update_fields=["is_active"])
+    user.verification_pending = True
+    user.save(update_fields=["is_active", "verification_pending"])
     token = signing.dumps({"id": str(user.pk), "email": user.email}, salt="chapelflow-email-verification")
     response = api_client.post("/api/v1/auth/verify-email/", {"token": token}, format="json")
     assert response.status_code == 200
@@ -43,7 +44,9 @@ def test_registration_requires_email_before_sign_in(api_client, branch_a):
     from apps.accounts.models import User
     user = User.objects.get(email="student@chapelflow.test")
     assert not user.is_active
-    assert send.called
+    send.assert_not_called()
+    assert user.verification_pending
+    assert user.verification_email_due_at is not None
     assert api_client.post("/api/v1/auth/login/", {"email": user.email, "password": "StrongPass123!"}, format="json").status_code != 200
 
 @pytest.mark.django_db(transaction=True)
@@ -75,3 +78,15 @@ def test_registration_creates_an_active_account_without_email_verification(api_c
 
     account = User.objects.get(email="active@chapelflow.test")
     assert account.is_active
+
+@pytest.mark.django_db
+@override_settings(EMAIL_VERIFICATION_REQUIRED=True)
+def test_suspended_user_cannot_be_activated_by_verification(api_client, make_user):
+    user = make_user(email="suspended@chapelflow.test")
+    user.is_active = False
+    user.save(update_fields=["is_active"])
+    token = signing.dumps({"id": str(user.pk), "email": user.email}, salt="chapelflow-email-verification")
+    assert api_client.post("/api/v1/auth/verify-email/", {"token": token}, format="json").status_code == 400
+    assert api_client.post("/api/v1/auth/resend-verification/", {"email": user.email}, format="json").status_code == 200
+    user.refresh_from_db()
+    assert not user.is_active and user.verification_email_due_at is None
