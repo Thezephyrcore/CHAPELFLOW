@@ -45,8 +45,9 @@ const VIDEO_REGISTRY = {
 const loginSchema = z.object({
   identifier: z
     .string()
+    .trim()
     .min(3, "Enter your email, matric number, or staff ID."),
-  password: z.string().min(8, "Password must contain at least 8 characters."),
+  password: z.string().min(1, "Enter your password."),
 });
 
 const adminSetupSchema = z
@@ -182,6 +183,17 @@ export function AuthLayout({ children }: { children: React.ReactNode }) {
   );
 }
 
+// Browser-owned password storage, never localStorage/sessionStorage or a server log.
+// PasswordCredential is optional: browsers decide whether to prompt or save.
+function offerBrowserPasswordSave(identifier: string, password: string) {
+  if (!window.isSecureContext || !navigator.credentials || !identifier || !password) return;
+  const PasswordCredential = (window as Window & { PasswordCredential?: new (data: { id: string; password: string }) => Credential }).PasswordCredential;
+  if (!PasswordCredential) return;
+  try {
+    void navigator.credentials.store(new PasswordCredential({ id: identifier.trim(), password })).catch(() => undefined);
+  } catch { /* User/browser settings can decline credential saving. */ }
+}
+
 export function LoginPage() {
   const { user, login, loading, authError } = useAuth();
   const navigate = useNavigate();
@@ -229,7 +241,10 @@ export function LoginPage() {
         parsed.data.password,
         role,
         String(form.get("otp") || ""),
+        form.has("remember"),
       );
+      if (form.has("remember") && !isDemoMode && !authenticated.mfaRequired && !authenticated.passwordChangeRequired)
+        offerBrowserPasswordSave(parsed.data.identifier, parsed.data.password);
       if (authenticated.passwordChangeRequired) {
         navigate("/change-password-required", { replace: true });
       } else if (authenticated.mfaRequired) {
@@ -270,6 +285,7 @@ export function LoginPage() {
       <form onSubmit={submit} noValidate>
         <Field
           name="identifier"
+          defaultValue={typeof location.state?.identifier === "string" ? location.state.identifier : undefined}
           label="Email, matric number, or staff ID"
           autoComplete="username"
           placeholder="Enter your identifier"
@@ -308,7 +324,7 @@ export function LoginPage() {
         )}
         <div className="form-row">
           <label className="check-label">
-            <input type="checkbox" name="remember" /> Keep me signed in
+            <input type="checkbox" name="remember" defaultChecked /> Keep me signed in on this device
           </label>
           <Link to="/forgot-password">Forgot password?</Link>
         </div>
@@ -492,6 +508,10 @@ function registrationError(caught: unknown) {
 }
 
 export function RegisterPage() {
+  const { login } = useAuth();
+  const [signedInUser, setSignedInUser] = useState<Awaited<ReturnType<typeof login>> | null>(null);
+  const [verificationRequired, setVerificationRequired] = useState(false);
+  const [registeredIdentifier, setRegisteredIdentifier] = useState("");
   const [step, setStep] = useState(0);
   const [complete, setComplete] = useState(false);
   const [approvalRequired, setApprovalRequired] = useState(false);
@@ -532,8 +552,27 @@ export function RegisterPage() {
         const response = await authService.register(
           registrationPayload(merged),
         );
-        setApprovalRequired(Boolean(response.data.approvalRequired));
+        const pending = Boolean(response.data.approvalRequired);
+        const verification = Boolean(response.data.verificationRequired);
+        setApprovalRequired(pending);
+        setVerificationRequired(verification);
+        const identifier = (merged.email ?? "").trim().toLowerCase();
+        const password = merged.password ?? "";
+        setRegisteredIdentifier(identifier);
+        const remember = form.has("remember");
+        if (remember) offerBrowserPasswordSave(identifier, password);
+        if (!pending && !verification) {
+          try {
+            // Verify the exact signup credentials through the normal login path.
+            // The API sets HttpOnly cookies; if login fails, registration has still succeeded.
+            const authenticated = await login(identifier, password, "member", undefined, remember);
+            setSignedInUser(authenticated);
+          } catch {
+            setError("Your account was created, but automatic sign-in could not finish. Sign in with the same email and password below; do not register again.");
+          }
+        }
       }
+      setValues({});
       setComplete(true);
     } catch (caught) {
       setError(registrationError(caught));
@@ -568,18 +607,18 @@ export function RegisterPage() {
           <h1>
             {approvalRequired
               ? "Your registration is awaiting approval."
-              : "Your registration was successful."}
+              : verificationRequired ? "Verify your email to complete registration." : "Your registration was successful."}
           </h1>
           <p>
             {approvalRequired ? (
               "The chapel administration will verify your student information before your account can sign in."
             ) : (
-              "Your ChapelFlow account registration has been received. Thank you for joining the community."
+              verificationRequired ? "Check your email for the verification link before signing in." : signedInUser ? "Your account is ready and you are signed in. Welcome to the ChapelFlow community." : "Your ChapelFlow account registration has been received. Thank you for joining the community."
             )}
           </p>
           {error && <p role="status">{error}</p>}
-          <Link className="button button--primary full-button" to="/login">
-            Return to sign in
+          <Link className="button button--primary full-button" to={signedInUser ? getAuthenticatedHomePath(signedInUser) : "/login"} state={signedInUser ? undefined : { identifier: registeredIdentifier }}>
+            {signedInUser ? "Continue to dashboard" : "Return to sign in"}
           </Link>
         </div>
       </div>
@@ -639,7 +678,7 @@ export function RegisterPage() {
                 defaultValue={values.email}
                 label="Your email"
                 type="email"
-                autoComplete="email"
+                autoComplete="username"
                 placeholder="name@example.com"
                 required
               />
@@ -820,6 +859,9 @@ export function RegisterPage() {
               <label className="check-label">
                 <input name="acceptedPolicies" type="checkbox" required /> I
                 have read and accept the Privacy Policy and Terms of Use.
+              </label>
+              <label className="check-label">
+                <input name="remember" type="checkbox" defaultChecked /> Keep me signed in and offer to save my password in this browser (personal devices only).
               </label>
               {!isDjangoBackend && (
                 <label className="check-label">

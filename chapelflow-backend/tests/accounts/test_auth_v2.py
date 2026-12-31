@@ -149,3 +149,53 @@ def test_login_rate_limit_is_per_identifier_not_shared_campus_ip():
     assert client.post("/api/v1/auth/login/", {"email": "LIMITED@example.org", "password": "bad"}, format="json").status_code == 429
     user = User.objects.create_user(email="another@example.org", password="StrongPass123!")
     assert login(client, user.email)["access"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("remember", [True, False])
+def test_remember_me_cookie_policy_survives_refresh(remember):
+    user = User.objects.create_user(email="remember@example.org", password="StrongPass123!")
+    client = APIClient()
+    response = client.post("/api/v1/auth/login/", {
+        "email": "  REMEMBER@example.org  ", "password": "StrongPass123!", "remember_me": remember,
+    }, format="json")
+    assert response.status_code == 200, response.data
+    for key in ("chapelflow_access", "chapelflow_refresh"):
+        assert response.cookies[key]["httponly"]
+        assert bool(response.cookies[key]["max-age"]) is remember
+    refresh = response.data["data"]["refresh"]
+    assert RefreshToken(refresh)["remember_me"] is remember
+    rotated = client.post("/api/v1/auth/refresh/", {}, format="json", HTTP_X_CHAPELFLOW_CSRF=response.cookies["chapelflow_csrf"].value)
+    assert rotated.status_code == 200, rotated.data
+    assert bool(rotated.cookies["chapelflow_refresh"]["max-age"]) is remember
+    assert RefreshToken(rotated.data["data"]["refresh"])["remember_me"] is remember
+
+
+@pytest.mark.django_db
+@override_settings(EMAIL_VERIFICATION_REQUIRED=False)
+@pytest.mark.parametrize("community", ["STUDENT", "STAFF", "GUEST"])
+def test_immediate_signup_login_preserves_exact_password_and_normalizes_identifiers(branch_a, community):
+    client = APIClient()
+    password = "  StrongPass123!  "
+    payload = {
+        "email": "New.Member@Example.org", "password": password,
+        "first_name": "New", "last_name": "Member", "community": community,
+        "branch": str(branch_a.id),
+    }
+    if community == "STUDENT":
+        payload.update(matric_no="SWE/2026/777", academic_level="100")
+    register = client.post("/api/v1/auth/register/", payload, format="json")
+    assert register.status_code == 201, register.data
+    user = User.objects.get(email="new.member@example.org")
+    assert user.is_active and user.check_password(password)
+    assert not user.check_password(password.strip())
+    signin = client.post("/api/v1/auth/login/", {
+        "email": " NEW.MEMBER@example.org ", "password": password, "remember_me": True,
+    }, format="json")
+    assert signin.status_code == 200, signin.data
+    assert signin.data["data"]["user"]["id"] == str(user.id)
+    if community == "STUDENT":
+        matric = APIClient().post("/api/v1/auth/login/", {
+            "matric_no": " swe/2026/777 ", "password": password,
+        }, format="json")
+        assert matric.status_code == 200, matric.data

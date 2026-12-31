@@ -26,6 +26,7 @@ interface AuthContextValue {
     password: string,
     role?: Role,
     otp?: string,
+    rememberMe?: boolean,
   ) => Promise<User>;
   logout: () => Promise<void>;
   switchDemoRole: (role: Role) => void;
@@ -113,7 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoading(true);
         setAuthRetry((attempt) => attempt + 1);
       },
-      async login(identifier, password, role = "chapel_admin", otp) {
+      async login(identifier, password, role = "chapel_admin", otp, rememberMe = true) {
         authRevision.current += 1;
         setAuthError(null);
         setLoading(true);
@@ -126,8 +127,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             return demoUser;
           }
           const response = await api.post<{ data: User }>("/auth/login", {
-            identifier,
+            identifier: identifier.trim(),
             password,
+            rememberMe,
             ...(otp ? { otp } : {}),
           });
           if (user && user.id !== response.data.id) await clearRecentUpperRoomMedia().catch(() => undefined);

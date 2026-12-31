@@ -97,15 +97,15 @@ def _mark_partitioned_local_cookies(response):
     return response
 
 
-def _set_auth_cookies(response, access, refresh):
+def _set_auth_cookies(response, access, refresh, remember_me=True):
     """Keep auth credentials HttpOnly and issue a JS-readable CSRF token."""
     cookie_options = _auth_cookie_options()
     common = {"httponly": True, "path": "/", **cookie_options}
-    response.set_cookie(ACCESS_COOKIE, access, max_age=15 * 60, **common)
-    response.set_cookie(REFRESH_COOKIE, refresh, max_age=7 * 24 * 60 * 60, **common)
+    response.set_cookie(ACCESS_COOKIE, access, max_age=15 * 60 if remember_me else None, **common)
+    response.set_cookie(REFRESH_COOKIE, refresh, max_age=7 * 24 * 60 * 60 if remember_me else None, **common)
     csrf_token = secrets.token_urlsafe(32)
     response.set_cookie(
-        CSRF_COOKIE, csrf_token, max_age=7 * 24 * 60 * 60,
+        CSRF_COOKIE, csrf_token, max_age=7 * 24 * 60 * 60 if remember_me else None,
         httponly=False, path="/", **cookie_options,
     )
     # The SPA is hosted on a different Render origin and cannot read this
@@ -310,7 +310,7 @@ class LoginView(APIView):
             {"access": tokens["access"], "refresh": tokens["refresh"], "user": UserPublicSerializer(user).data},
             message="Login successful.",
         )
-        return _set_auth_cookies(response, tokens["access"], tokens["refresh"])
+        return _set_auth_cookies(response, tokens["access"], tokens["refresh"], remember_me=serializer.validated_data["remember_me"])
 
 
 def _verify_otp(user, otp: str) -> bool:
@@ -530,10 +530,11 @@ class RefreshView(APIView):
                 old_refresh.blacklist()
             except TokenError:
                 return error_response("Invalid or expired refresh token.", status=401)
-            tokens = issue_session_tokens(user)
+            remember_me = old_refresh.get("remember_me", True) is not False
+            tokens = issue_session_tokens(user, remember_me=remember_me)
 
         response = success_response(tokens, message="Token refreshed.")
-        return _set_auth_cookies(response, tokens["access"], tokens["refresh"])
+        return _set_auth_cookies(response, tokens["access"], tokens["refresh"], remember_me=remember_me)
 
 
 class LogoutView(APIView):

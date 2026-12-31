@@ -1,0 +1,164 @@
+name: Signup immediate login browser regression
+on:
+  push:
+    branches: [fix/auth-signup-auto-login-browser-save, main]
+    paths: [.github/workflows/signup-login-browser-qa.yml]
+permissions:
+  contents: read
+jobs:
+  browsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - uses: actions/setup-python@v5
+        if: github.ref != 'refs/heads/main'
+        with:
+          python-version: '3.12'
+      - name: Start isolated app
+        if: github.ref != 'refs/heads/main'
+        env:
+          CHAPELFLOW_LOCAL_DATABASE: signup-session-qa.sqlite3
+          CHAPELFLOW_PUBLIC_BACKEND_URL: http://127.0.0.1:8001
+          CSRF_TRUSTED_ORIGINS: http://127.0.0.1:4174
+          VITE_DATA_MODE: api
+          VITE_BACKEND: django
+          VITE_E2E_TEST: "true"
+          VITE_API_BASE_URL: /api/v1
+          API_PROXY_TARGET: http://127.0.0.1:8001
+        run: |
+          pip install -r chapelflow-backend/requirements.txt
+          npm run django:setup
+          node scripts/dev-django.mjs bootstrap_chapel
+          nohup node scripts/dev-django.mjs runserver 127.0.0.1:8001 --noreload > /tmp/signup-api.log 2>&1 &
+          nohup npm run dev:web -- --host 127.0.0.1 --port 4174 > /tmp/signup-web.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8001/health/ >/dev/null && curl -fsS http://127.0.0.1:4174/login >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Browser signup, automatic login and session persistence
+        run: |
+          cat > signup-qa.mjs <<'JS'
+          import { chromium, webkit, devices } from 'playwright';
+          import { randomBytes } from 'node:crypto';
+          import assert from 'node:assert/strict';
+          const live=process.env.GITHUB_REF==='refs/heads/main';
+          const base=live?'https://www.chapelflow.app':'http://127.0.0.1:4174';
+          const pwd='  ChapelQA!'+randomBytes(16).toString('hex')+'  ';
+          const chrome=await chromium.launch();
+          const safari=await webkit.launch();
+          let failed=0;
+          async function consent(page){
+            const btn=page.getByRole('button',{name:'Use necessary only'});
+            if(await btn.isVisible()) await btn.click();
+          }
+          async function open(page,route,sel){
+            await page.goto(base+route,{waitUntil:'domcontentloaded'});
+            await page.locator(sel).waitFor({timeout:45000});
+            await consent(page);
+          }
+          async function ensureDeployment(){
+            if(!live)return;
+            const context=await chrome.newContext();
+            const page=await context.newPage();
+            for(let i=0;i<40;i++){
+              try{
+                await open(page,'/login','input[name=identifier]');
+                if(await page.getByText('Keep me signed in on this device',{exact:true}).isVisible()){await context.close();return;}
+              }catch{}
+              await page.waitForTimeout(10000);
+            }
+            await context.close();throw Error('New signup release not visible on production');
+          }
+          await ensureDeployment();
+          async function run(browser,device,kind,remember,index){
+            const email='chapelflow-session-qa-'+process.env.GITHUB_RUN_ID+'-'+index+'@example.com';
+            if(live)console.log('SYNTHETIC '+email);
+            const ctx=await browser.newContext({...devices[device],reducedMotion:'reduce'});
+            if(!live) await ctx.addInitScript(()=>{
+              Object.defineProperty(window,'PasswordCredential',{value:class {constructor(data){this.id=data.id;this.password=data.password;}},configurable:true});
+              Object.defineProperty(navigator,'credentials',{value:{store:async credential=>{window.__saveCalled=Boolean(credential.id&&credential.password);return credential;}},configurable:true});
+            });
+            const p=await ctx.newPage();
+            const errors=[];
+            p.on('pageerror',e=>errors.push(e.message));
+            try{
+              await open(p,'/register','select[name=memberType]');
+              await p.locator('select[name=memberType]').selectOption(kind);
+              await p.locator('input[name=email]').fill(email.toUpperCase());
+              await p.locator('input[name=password]').fill(pwd);
+              const next=()=>p.getByRole('button',{name:'Continue',exact:true}).click();
+              await next();
+              await p.locator('input[name=firstName]').fill('Auth QA');
+              await p.locator('input[name=lastName]').fill('Synthetic Test');
+              const matric='SWE/2026/7'+String(index).padStart(2,'0');
+              if(kind==='Student') await p.locator('input[name=identifier]').fill(matric);
+              await next();
+              if(kind==='Student'){
+                await p.locator('select[name=programme]').selectOption('Software Engineering');
+                await p.locator('select[name=level]').selectOption('100');
+              }
+              await next();
+              await p.locator('input[name=acceptedPolicies]').check();
+              await p.locator('input[name=remember]').setChecked(remember);
+              const start=Date.now();
+              const reg=p.waitForResponse(r=>r.url().includes('/auth/register/')&&r.request().method()==='POST');
+              const login=p.waitForResponse(r=>r.url().includes('/auth/login/')&&r.request().method()==='POST',{timeout:45000});
+              reg.catch(()=>{});login.catch(()=>{});
+              await p.getByRole('button',{name:'Submit registration'}).click();
+              const rr=await reg;
+              if(rr.status()!==201) console.log('Registration validation '+await p.locator('.form-error').textContent({timeout:5000}).catch(()=> 'unknown'));
+              assert.equal(rr.status(),201);
+              assert.equal((await login).status(),200);
+              await p.getByRole('heading',{name:'Your registration was successful.'}).waitFor({timeout:45000});
+              console.log('TIMING '+device+' '+kind+' signup plus automatic login '+(Date.now()-start)+'ms');
+              if(!live)assert.equal(Boolean(await p.evaluate(()=>window.__saveCalled)),remember,'browser native save invocation should respect consent');
+              const cookie=(await ctx.cookies()).find(c=>c.name==='chapelflow_refresh');
+              assert.ok(cookie?.httpOnly,'refresh is HttpOnly');
+              assert.equal(cookie.expires>0,remember,'remember choice controls cookie persistence');
+              await p.getByRole('link',{name:'Continue to dashboard'}).click();
+              await p.waitForURL(u=>u.pathname==='/app',{timeout:45000});
+              await p.locator('#portal-content h1').waitFor({timeout:45000});
+              await p.reload({waitUntil:'domcontentloaded'});
+              await p.locator('#portal-content h1').waitFor({timeout:45000});
+              assert.equal(new URL(p.url()).pathname,'/app');
+              assert.equal(errors.length,0,'browser runtime exceptions');
+              const other=await browser.newContext({...devices[device],reducedMotion:'reduce'});
+              try{
+                const fresh=await other.newPage();
+                await open(fresh,'/login','input[name=identifier]');
+                await fresh.locator('input[name=identifier]').fill(kind==='Student'?matric.toLowerCase():email.toUpperCase());
+                await fresh.locator('input[name=password]').fill(pwd);
+                await fresh.locator('input[name=remember]').setChecked(remember);
+                const t=Date.now();
+                const response=fresh.waitForResponse(r=>r.url().includes('/auth/login/')&&r.request().method()==='POST');
+                response.catch(()=>{});
+                await fresh.getByRole('button',{name:'Sign in',exact:true}).click();
+                assert.equal((await response).status(),200);
+                await fresh.locator('#portal-content h1').waitFor({timeout:45000});
+                console.log('TIMING '+device+' '+kind+' fresh login to dashboard '+(Date.now()-t)+'ms');
+              }finally{await other.close();}
+              console.log('PASS '+device+' '+kind+' remember='+remember);
+            }catch(e){failed++;console.log('FAIL '+device+' '+kind+' '+String(e.message).slice(0,700)+' path='+new URL(p.url()).pathname);}
+            finally{await ctx.close();}
+          }
+          if(live){
+            await run(chrome,'Desktop Chrome','Guest',true,1);
+            await run(chrome,'Pixel 5','Guest',true,2);
+            await run(safari,'iPhone 13','Guest',true,3);
+          }else{
+            await run(chrome,'Desktop Chrome','Student',true,1);
+            await run(chrome,'Pixel 5','Staff',true,2);
+            await run(safari,'iPhone 13','Guest',true,3);
+            await run(chrome,'Desktop Chrome','Guest',false,4);
+          }
+          await chrome.close();await safari.close();
+          if(failed)process.exitCode=1;
+          JS
+          node signup-qa.mjs
